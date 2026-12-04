@@ -1,3 +1,3 @@
 # apps/desktop/ui/src/components/MiniTerminal.tsx
 
-- MiniTerminal · function · L17-L41 — function MiniTerminal({ agent }: { agent: AgentDto })
+- MiniTerminal · function · L18-L44 — function MiniTerminal({ agent }: { agent: AgentDto })

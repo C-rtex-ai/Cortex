@@ -1000,6 +1000,7 @@ fn a_proposal_creates_nothing_until_the_user_approves_it_and_an_agent_cannot() {
         ),
         ("approve_proposal", json!({"proposal_id": first})),
         ("reject_proposal", json!({"proposal_id": first})),
+        ("propose_replan", json!({"objective_id": "objective-1"})),
     ] {
         let (is_error, denied) = harness.call_as(&session, tool, arguments);
         assert!(is_error, "{tool}");
@@ -1057,6 +1058,22 @@ fn a_proposal_creates_nothing_until_the_user_approves_it_and_an_agent_cannot() {
     assert_eq!(again["kind"], "state_conflict");
     assert_eq!(again["code"], "proposal.already_decided");
     assert_eq!(harness.core.api().list_objectives().unwrap().len(), 1);
+
+    // The report ties the objective to the revision that created it (ADR 0055).
+    let report = harness.ok(
+        "get_objective_report",
+        json!({"objective_id": objective["objective_id"]}),
+    )["report"]
+        .clone();
+    assert_eq!(report["proposal_id"], second.as_str());
+    assert_eq!(report["tasks"][0]["key"], "all");
+    assert_eq!(report["verdict"], "in_progress");
+    // The proposal carries the context the planner got and the plan's graph.
+    assert!(
+        listed["proposals"][0]["context"]["gaps"].is_array(),
+        "{listed}"
+    );
+    assert_eq!(listed["proposals"][0]["graph"]["max_parallel"], 1);
 
     // Every revision is kept with its decision, across a read of the file.
     let stored: Value = serde_json::from_str(&fs::read_to_string(&proposals).unwrap()).unwrap();

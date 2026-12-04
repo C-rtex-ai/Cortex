@@ -1,10 +1,13 @@
 // Release builds are GUI applications without a console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cli_hooks;
 mod commands;
 mod dto;
 mod events;
+mod instance;
 mod state;
+mod voice;
 #[cfg(test)]
 mod test_support;
 
@@ -38,6 +41,11 @@ const WINDOW_OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 /// the window gone, the process alive).
 const WINDOW_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long the process may take to end once the Core stopped. Returning from
+/// `main` ends it at once; this only ever ends one that lingers (QA B-02: a
+/// closed Cortex stayed alive without a window until a CLI it ran ended).
+const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Desktop entrypoint: starts the Core through the composition root, runs the
 /// window until it is closed, then shuts down the Core that runs then (a
 /// workspace switch may have replaced the first one, ADR 0017). When the Core
@@ -45,31 +53,58 @@ const WINDOW_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// code reports the failure. When the window cannot open the app leaves, also
 /// through the shutdown: a Cortex without a window has nothing left to close.
 fn main() -> ExitCode {
+    // The installer's "Local Whisper" option (WIT-48): install, then leave.
+    if std::env::args().skip(1).any(|arg| arg == "--install-whisper") {
+        return voice::install_for_installer();
+    }
+    // The uninstaller gives the CLIs their own status lines back (QA B-01).
+    if std::env::args().skip(1).any(|arg| arg == "--release-status-lines") {
+        return match cortex_bootstrap::release_status_lines() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                report("Cortex could not give the status lines back", &error);
+                ExitCode::FAILURE
+            }
+        };
+    }
+    // A Cortex closing right now still holds its WebView2: this start's window
+    // would not open (QA B-02).
+    instance::wait_for_closing(instance::CLOSING_WAIT);
     let history = cortex_bootstrap::user_workspace_history();
     // The default workspace of Settings (S13.1), else the default data
-    // directory; one that does not start is reported and skipped.
+    // directory; one that does not start is reported and skipped. A workspace
+    // another Cortex runs brings that one's window forward instead (QA B-08).
     let preferred = history
         .as_ref()
         .and_then(|history| cortex_bootstrap::preferences_beside(history).load().ok())
         .and_then(|preferences| preferences.default_workspace);
     let started = match preferred {
-        Some(data_dir) => cortex_bootstrap::start(BootOptions {
+        Some(data_dir) => match start_or_focus(BootOptions {
             data_dir: Some(data_dir),
-        })
-        .or_else(|error| {
-            report(
-                "Cortex could not open the default workspace of Settings",
-                &error,
-            );
-            cortex_bootstrap::start(BootOptions::default())
-        }),
-        None => cortex_bootstrap::start(BootOptions::default()),
+        }) {
+            None => return ExitCode::SUCCESS,
+            Some(Err(error)) => {
+                report(
+                    "Cortex could not open the default workspace of Settings",
+                    &error,
+                );
+                match start_or_focus(BootOptions::default()) {
+                    None => return ExitCode::SUCCESS,
+                    Some(started) => started,
+                }
+            }
+            Some(started) => started,
+        },
+        None => match start_or_focus(BootOptions::default()) {
+            None => return ExitCode::SUCCESS,
+            Some(started) => started,
+        },
     };
     let core_state = match started {
         Ok(core) => CoreState::running(Arc::new(core), history),
         Err(error) => {
             report("Cortex could not start", &error);
-            CoreState::unavailable(&error)
+            CoreState::unavailable(&error, history)
         }
     };
 
@@ -97,7 +132,9 @@ fn main() -> ExitCode {
     // `setup` hook).
     let window = panic::catch_unwind(AssertUnwindSafe(|| {
         tauri::Builder::default()
+            .plugin(tauri_plugin_dialog::init())
             .manage(window_state)
+            .manage(voice::VoiceState::default())
             .invoke_handler(tauri::generate_handler![
                 commands::core_status,
                 commands::beta_access_token,
@@ -108,7 +145,25 @@ fn main() -> ExitCode {
                 commands::switch_workspace,
                 commands::list_projects,
                 commands::create_project,
+                commands::list_code_graphs,
+                commands::refresh_code_graph,
+                commands::ponytail_status,
+                commands::install_ponytail,
+                commands::browser_view,
+                commands::install_browser,
+                commands::close_browser_session,
+                commands::list_agent_conversations,
+                commands::read_agent_conversation,
                 commands::list_runtimes,
+                commands::list_cli_accounts,
+                commands::add_cli_account,
+                commands::sign_in_cli_account,
+                commands::remove_cli_account,
+                commands::set_cli_account_enabled,
+                commands::select_cli_account,
+                commands::pin_cli_account,
+                commands::refresh_cli_accounts,
+                commands::set_cli_account_settings,
                 commands::list_agents,
                 commands::get_agent,
                 commands::create_agent,
@@ -154,9 +209,33 @@ fn main() -> ExitCode {
                 commands::reveal_local_token,
                 commands::list_skills,
                 commands::set_skill_enabled,
+                commands::inspect_project,
+                commands::set_project_instruction,
+                commands::remove_project,
+                commands::get_collaboration,
+                commands::read_group,
+                commands::post_to_group,
+                voice::speech_status,
+                voice::install_whisper,
+                voice::transcribe_voice,
+                voice::start_dictation,
+                voice::stop_dictation,
+                voice::cancel_dictation,
+                voice::save_voice_clip,
+                voice::read_voice_clip,
+                commands::search_project_files,
+                commands::set_collaboration,
                 commands::list_hooks,
                 commands::list_behaviors,
+                commands::set_behavior_enabled,
+                commands::save_behavior,
+                commands::remove_behavior,
+                commands::list_cli_hooks,
+                commands::set_cli_hook_enabled,
+                commands::remove_cli_hook,
                 commands::runtime_setup,
+                commands::usage_snapshot,
+                commands::refresh_usage,
                 commands::check_runtime_setup,
                 commands::install_runtimes,
                 commands::cancel_runtime_install,
@@ -165,9 +244,37 @@ fn main() -> ExitCode {
                 commands::update_settings,
                 commands::list_approvals,
                 commands::decide_approval,
+                commands::list_snapshots,
+                commands::restore_snapshots,
+                commands::get_yolo,
+                commands::set_yolo,
                 commands::get_preferences,
                 commands::update_preferences,
+                commands::get_onboarding,
+                commands::update_onboarding,
                 commands::open_logs_folder,
+                commands::open_download_url,
+                commands::account_status,
+                commands::account_avatar,
+                commands::sign_in,
+                commands::cancel_sign_in,
+                commands::link_identity,
+                commands::unlink_identity,
+                commands::sign_out,
+                commands::github_status,
+                commands::github_begin_connect,
+                commands::github_finish_connect,
+                commands::github_cancel,
+                commands::github_open_page,
+                commands::github_disconnect,
+                commands::github_repositories,
+                commands::github_branches,
+                commands::project_github,
+                commands::set_project_github_link,
+                commands::clear_project_github_link,
+                commands::repository_changes,
+                commands::repository_history,
+                commands::repository_diff,
             ])
             .setup(move |app| {
                 // Tauri runs this hook on the event loop's first event, right
@@ -210,6 +317,7 @@ fn main() -> ExitCode {
                         let state = app.state::<CoreState>();
                         state.window_step(WindowStep::CloseRequested, Some(&label));
                         if label == MAIN_WINDOW {
+                            instance::mark_closing();
                             closing.get_or_insert_with(|| {
                                 let state = close_state.clone();
                                 guard_window_closing(WINDOW_CLOSE_TIMEOUT, move || {
@@ -241,6 +349,7 @@ fn main() -> ExitCode {
                     // `Exit` is also the last event on Windows logoff/shutdown
                     // (WM_ENDSESSION); the OS ends the process right after it.
                     RunEvent::Exit => {
+                        instance::mark_closing();
                         // Before the drain, which may take longer than the guard.
                         closing = None;
                         let state = app.state::<CoreState>();
@@ -268,10 +377,28 @@ fn main() -> ExitCode {
 
     // Idempotent: a no-op when the `Exit` event already shut the Core down.
     let shutdown_ok = shutdown(&core_state) && !shutdown_failed.get();
-    if core_state.has_core() && window_ok && shutdown_ok {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+    let code = u8::from(!(core_state.has_core() && window_ok && shutdown_ok));
+    // Never disarmed: when `main` returns the process ends, and the guard with it.
+    std::mem::forget(guard_deadline("cortex-exit-guard", EXIT_TIMEOUT, move || {
+        eprintln!("Cortex stopped but the process did not end: leaving");
+        std::process::exit(i32::from(code));
+    }));
+    ExitCode::from(code)
+}
+
+/// Starts the Core, or, when another Cortex runs that data directory, brings
+/// its window forward and answers `None` (QA B-08). Without such a window the
+/// error stands, and the window of this start says why.
+fn start_or_focus(
+    options: BootOptions,
+) -> Option<Result<cortex_bootstrap::RunningCore, CortexError>> {
+    match cortex_bootstrap::start(options) {
+        Err(error)
+            if error.code() == "instance.already_running" && instance::focus_running_window() =>
+        {
+            None
+        }
+        started => Some(started),
     }
 }
 

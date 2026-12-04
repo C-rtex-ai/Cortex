@@ -108,11 +108,36 @@ const PLAIN: Record<string, PlainError> = {
     next: "Enter the full path of a folder that already exists.",
   },
   "project.not_found": { title: "This project no longer exists.", next: "Refresh and pick another project." },
+  "project.in_use": {
+    title: "This project still has agents.",
+    next: "Remove its agents first, then remove the project.",
+  },
+  "project.unreadable_root": {
+    title: "Cortex cannot read that folder.",
+    next: "Choose a folder your account can open, or fix its permissions, then try again.",
+  },
+  // The instruction files of a project (Session 04)
+  "instruction.changed_since_listed": {
+    title: "That file changed after it was listed.",
+    next: "Press Look again, read the new version, then include it.",
+  },
+  "instruction.unavailable": {
+    title: "That file cannot be given to agents.",
+    next: "Fix the file in the project, then press Look again.",
+  },
+  "instruction.not_found": {
+    title: "That file is no longer in the project.",
+    next: "Press Look again to see the files that are there now.",
+  },
 
   // Starting Cortex
   "config.invalid": {
     title: "Cortex's settings file has a mistake.",
     next: "Fix the file, or reset it to start with the defaults. The old file is kept.",
+  },
+  "storage.corrupt_record": {
+    title: "A Cortex data file is damaged.",
+    next: "Move it aside to start without what it held, or restore it from a backup. The damaged file is kept.",
   },
   "instance.already_running": {
     title: "Cortex is already running.",
@@ -149,7 +174,7 @@ const PLAIN: Record<string, PlainError> = {
   },
   "collaboration.cli_missing": {
     title: "The cortex command is missing from this install.",
-    next: "Reinstall Cortex, then turn collaboration on again.",
+    next: "Reinstall Cortex, then restart it.",
     warning: true,
   },
   "oauth.request_not_found": {
@@ -209,6 +234,14 @@ const PLAIN: Record<string, PlainError> = {
   "verification.timed_out": {
     title: "The check for this task took too long.",
     next: "Retry it, or approve it if you trust the result.",
+  },
+  "verification.not_configured": {
+    title: "The agent finished, but this project has no check that could confirm the result.",
+    next: "Read the result and the project's changes, then approve, retry or cancel it.",
+  },
+  "verification.not_run": {
+    title: "The check for this task could not run.",
+    next: "Open Show details to see why, then retry or approve it.",
   },
   "orchestrator.attempt_lost": {
     title: "Cortex lost track of this attempt.",
@@ -275,6 +308,77 @@ const PLAIN: Record<string, PlainError> = {
   "waiting.blocked": {
     title: "This task is blocked and needs a decision.",
     next: "Approve, retry or cancel it.",
+  },
+
+  // Signing in to the Cortex account (Session 02)
+  "auth.cancelled": { title: "Signing in was cancelled.", next: "Nothing changed. Try again when you are ready." },
+  "auth.timed_out": {
+    title: "Signing in took too long.",
+    next: "Try again and finish in the browser within five minutes.",
+  },
+  "auth.in_progress": {
+    title: "Another sign-in is still waiting for the browser.",
+    next: "Finish or cancel it, then try again.",
+  },
+  "auth.provider_unavailable": {
+    title: "Signing in with this provider is not available yet.",
+    next: "Use the other provider, or try again later.",
+  },
+  "auth.linking_unavailable": {
+    title: "Adding or removing sign-in methods is not available yet.",
+    next: "Keep using the method you have. Try again later.",
+  },
+  "auth.unreachable": {
+    title: "Cortex could not reach the sign-in service.",
+    next: "Check your internet connection, then try again.",
+  },
+  "auth.service_failed": {
+    title: "The sign-in service gave an answer Cortex did not expect.",
+    next: "Try again in a moment.",
+  },
+  "auth.not_signed_in": { title: "You are not signed in.", next: "Sign in first, then try again." },
+  "auth.session_expired": { title: "Your sign-in has expired.", next: "Sign in again. Your projects are not affected." },
+  "auth.identity_in_use": {
+    title: "That account is already used by another Cortex account.",
+    next: "Sign in with it instead, or link a different account.",
+  },
+  "auth.already_linked": { title: "That sign-in method is already linked.", next: "Nothing to do." },
+  "auth.last_method": {
+    title: "Your only sign-in method cannot be removed.",
+    next: "Link another method first, or sign out instead.",
+  },
+  "auth.identity_not_found": {
+    title: "That sign-in method is no longer linked.",
+    next: "The list is up to date now. Try again if needed.",
+  },
+  "auth.account_mismatch": {
+    title: "The browser signed in to a different account.",
+    next: "Nothing changed. Try again with the account you are signed in with.",
+  },
+  "auth.email_not_confirmed": {
+    title: "The email of that account is not confirmed.",
+    next: "Confirm the email with the provider first, then try again.",
+  },
+  "auth.vault_unavailable": {
+    title: "This computer cannot keep your sign-in safely.",
+    next: "You stay signed in until Cortex closes.",
+  },
+  "auth.session_unreadable": {
+    title: "Your saved sign-in could not be read.",
+    next: "Sign in again.",
+  },
+  "auth.browser_failed": {
+    title: "Cortex could not open your browser.",
+    next: "Check that a default browser is set, then try again.",
+  },
+  "auth.callback_failed": {
+    title: "The browser came back with an error.",
+    next: "Try signing in again.",
+  },
+  "auth.unknown_provider": { title: "Cortex does not know that sign-in provider.", next: "Use Google or GitHub." },
+  "auth.not_saved": {
+    title: "Your sign-in could not be saved.",
+    next: "You stay signed in until Cortex closes. Try again later.",
   },
 };
 
@@ -350,6 +454,8 @@ const APPROVAL_REASONS: Record<string, string> = {
   "approval.shell_command": "Runs a shell command",
   "approval.dangerous_command": "Looks like a dangerous command",
   "approval.outside_workspace": "Reaches outside the project",
+  "approval.protected_path": "Changes a file that decides what runs (git, agent or editor settings)",
+  "approval.secret_file": "Touches a file that usually holds credentials",
   "approval.no_path": "Does not say which file it touches",
   "approval.cortex_cli": "Runs the cortex command of collaboration",
   "approval.cortex_skill": "Reads the collaboration skill",

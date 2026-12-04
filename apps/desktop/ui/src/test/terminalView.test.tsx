@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TerminalSliceDto } from "../api/types";
 import { FINAL_READS, SESSION_ENDED_NOTE } from "../state/terminalLink";
 import { FakeCore, base64, deferred, errorDto, makeAgent } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { card, openChat, renderApp } from "./renderApp";
 
 /** What the tests see of the emulator the component made: jsdom has no canvas, so xterm is replaced. */
 interface FakeTerm {
@@ -183,7 +183,8 @@ describe("Terminal in the card front", () => {
     core.terminalOutput(agents[0].agent_id, Uint8Array.of(0xac, 0x1b, 0x5b));
     await waitFor(() => expect(shown(term)).toBe(`${hostile}€\x1b[`));
     expect(term.writes.every((data) => data instanceof Uint8Array)).toBe(true);
-    expect(card("alpha").querySelector("img, script")).toBeNull();
+    // The card has images of its own (the CLI's mark); the hostile one never becomes one.
+    expect(card("alpha").querySelector('img[src="x"], script')).toBeNull();
     expect(card("alpha")).not.toHaveTextContent("onerror");
   });
 
@@ -622,7 +623,9 @@ describe("Terminal input", () => {
 
     term.type("x");
 
-    expect(await within(card("alpha")).findByRole("alert")).toHaveTextContent("terminal.session_mismatch");
+    const alert = await within(card("alpha")).findByRole("alert");
+    expect(alert).toHaveTextContent("Not the active session");
+    expect(alert).not.toHaveTextContent("terminal.session_mismatch");
     expect(term.disposed).toBe(0);
   });
 
@@ -785,18 +788,16 @@ describe("Interaction modes", () => {
     const { user } = await renderApp(core);
     await attached("alpha");
     await user.click(card("alpha"));
-    await user.click(screen.getByRole("tab", { name: "Console" }));
     await settle();
 
     expect(core.callsTo("agentOutput")).toEqual([]);
   });
 
-  it("explains terminal mode in the console, keeps the controls and types a sent instruction into the terminal", async () => {
+  it("explains terminal mode in the direct chat, keeps the controls and types a sent instruction into the terminal", async () => {
     const { core, agents, sessions } = coreWith("alpha");
     const { user } = await renderApp(core);
     await attached("alpha");
-    await user.click(card("alpha"));
-    await user.click(screen.getByRole("tab", { name: "Console" }));
+    await openChat(user, "alpha");
 
     expect(screen.getByText(/^This agent runs in terminal mode/)).toBeInTheDocument();
     const input = screen.getByRole("textbox", { name: "Instruction for alpha" });
@@ -815,20 +816,23 @@ describe("Interaction modes", () => {
   it("starts, stops and restarts a terminal-mode Agent from its controls, with one session at a time", async () => {
     const agent = terminalAgent("alpha", "STOPPED");
     const core = new FakeCore({ agents: [agent] });
-    const { user } = await renderApp(core, { tab: "console" });
-    await user.click(card("alpha"));
+    const { user } = await renderApp(core);
+    const fromMenu = async (action: string) => {
+      fireEvent.contextMenu(card("alpha"), { clientX: 0, clientY: 0 });
+      await user.click(screen.getByRole("menuitem", { name: new RegExp("^" + action) }));
+    };
 
-    await user.click(screen.getByRole("button", { name: "Start" }));
+    await user.click(within(card("alpha")).getByRole("button", { name: "Start" }));
     const emulator = await attached("alpha");
     core.terminalOutput(agent.agent_id, "one");
     await waitFor(() => expect(shown(emulator)).toBe("one"));
 
-    await user.click(screen.getByRole("button", { name: "Restart" }));
+    await fromMenu("Restart");
     await waitFor(() => expect(core.callsTo("agentTerminal")).toHaveLength(2));
     core.terminalOutput(agent.agent_id, "two");
     await waitFor(() => expect(shown(emulator)).toBe("two"));
 
-    await user.click(screen.getByRole("button", { name: "Stop" }));
+    await fromMenu("Stop");
     await waitFor(() => expect(shown(emulator)).toContain(SESSION_ENDED));
     expect(xterm.instances).toHaveLength(1);
     expect(core.maxConcurrentTerminalReads).toBe(1);

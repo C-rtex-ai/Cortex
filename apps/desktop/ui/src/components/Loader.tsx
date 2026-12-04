@@ -11,6 +11,12 @@ import { WindowControls } from "./WindowControls";
 /** Shortest time the splash stays up, so a fast start does not flash. */
 const MIN_VISIBLE_MS = 450;
 
+/** The startup errors the host can recover from by moving a file aside, and the button that does it. */
+const RESET_LABELS: Partial<Record<string, string>> = {
+  "config.invalid": "Reset configuration",
+  "storage.corrupt_record": "Move the damaged file aside",
+};
+
 export type LoaderState =
   | { kind: "loading"; note?: string }
   | { kind: "ready" }
@@ -38,7 +44,9 @@ export function Loader({ state, onReset }: { state: LoaderState; onReset?: () =>
 
   const hidden = state.kind === "ready" && minElapsed;
   const barClass = state.kind === "ready" ? styles.barReady : started ? styles.barLoading : styles.bar;
-  const resettable = state.kind === "failed" && state.error.code === "config.invalid" && onReset !== undefined;
+  // A damaged record is moved aside like the settings file (QA B-06); the host picks which by the error.
+  const resetLabel = state.kind === "failed" ? RESET_LABELS[state.error.code] : undefined;
+  const resettable = resetLabel !== undefined && onReset !== undefined;
 
   const reset = async () => {
     if (!onReset) return;
@@ -66,7 +74,7 @@ export function Loader({ state, onReset }: { state: LoaderState; onReset?: () =>
           <ErrorNotice error={state.error} />
           {resettable ? (
             <Button variant="primary" disabled={resetting} onClick={() => void reset()}>
-              {resetting ? "Resetting…" : "Reset configuration"}
+              {resetting ? "Resetting…" : resetLabel}
             </Button>
           ) : null}
           {resetError ? <ErrorNotice error={resetError} /> : null}

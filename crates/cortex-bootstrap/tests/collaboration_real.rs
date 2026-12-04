@@ -1,4 +1,4 @@
-//! Collaboration (WIT-22, ADR 0035) with the real Claude Code CLI, installed
+//! Collaboration (WIT-22, ADR 0037) with the real Claude Code CLI, installed
 //! and logged in: two agents of one project, the real Core, the real MCP
 //! server, the real `cortex` command. Nothing is faked: whether the model
 //! reads the skill, runs `cortex peers`, delegates, and acts on the outcome
@@ -52,7 +52,7 @@ fn real_claude_code_agents_discover_each_other_delegate_and_get_the_outcome_back
     // The command must sit where the Core looks for it before the Core boots.
     let command = common::cortex_command();
 
-    let core = cortex_bootstrap::start(BootOptions {
+    let core = cortex_bootstrap::start_isolated(BootOptions {
         data_dir: Some(data_dir.clone()),
     })
     .unwrap();
@@ -68,6 +68,7 @@ fn real_claude_code_agents_discover_each_other_delegate_and_get_the_outcome_back
                 runtime_id: "claude-code".to_owned(),
                 config: BTreeMap::from([("model".to_owned(), "haiku".to_owned())]),
                 interaction: InteractionMode::Structured,
+                role: Default::default(),
             })
             .unwrap()
     };
@@ -164,7 +165,7 @@ fn real_claude_code_delegates_to_a_real_opencode_agent_which_needs_no_command_to
     common::seed_verified_project(&data_dir, &project_dir);
     common::cortex_command();
 
-    let core = cortex_bootstrap::start(BootOptions {
+    let core = cortex_bootstrap::start_isolated(BootOptions {
         data_dir: Some(data_dir.clone()),
     })
     .unwrap();
@@ -180,6 +181,7 @@ fn real_claude_code_delegates_to_a_real_opencode_agent_which_needs_no_command_to
                 runtime_id: runtime.to_owned(),
                 config: BTreeMap::from([("model".to_owned(), model.to_owned())]),
                 interaction: InteractionMode::Structured,
+                role: Default::default(),
             })
             .unwrap()
     };

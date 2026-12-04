@@ -11,7 +11,14 @@ import {
   makeProject,
   makeVerification,
 } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { card, chatPane, openChat, openPage, renderApp } from "./renderApp";
+
+/** The window on Chats, whose main group shows the Objectives that run (WIT-47: the console is gone). */
+async function renderChats(core: FakeCore) {
+  const rendered = await renderApp(core);
+  await openPage(rendered.user, "Chats");
+  return rendered;
+}
 
 async function openTasks(core: FakeCore) {
   const rendered = await renderApp(core);
@@ -20,18 +27,37 @@ async function openTasks(core: FakeCore) {
   return rendered;
 }
 
-const orchestrator = () => within(screen.getByRole("complementary", { name: "Orchestrator" }));
-const field = () => orchestrator().getByRole("textbox", { name: "Instruction for the orchestrator" });
-const log = () => orchestrator().getByRole("log", { name: "Orchestrator messages" });
+const orchestrator = () => within(screen.getByRole("region", { name: "Main group" }));
+const tasksStrip = () => orchestrator().getByRole("region", { name: "Tasks" });
 
-/** The cells of the row that holds `text`. */
-function row(text: string): HTMLElement {
-  const found = within(screen.getByRole("table", { name: "Tasks" }))
+/** The buttons a task's page offers to decide on it. */
+const ACTIONS = /^(Approve|Retry|Move|Cancel) task /;
+
+type User = { click(element: Element): Promise<void> };
+
+/** The row of the list named `title`: a Task, or an Objective whose Tasks sit under it. */
+const row = (title: string) => within(screen.getByRole("table", { name: "Tasks" })).getByRole("row", { name: title });
+
+/** The titles of the rows in one group of the list (In progress, In review, Backlog, Done), sorted. */
+const titles = (group: string) =>
+  within(screen.getByRole("region", { name: group }))
     .getAllByRole("row")
-    .find((candidate) => within(candidate).queryByText(text) !== null);
-  if (!found) throw new Error(`no row with ${text}`);
-  return found;
+    .map((candidate) => candidate.getAttribute("aria-label"))
+    .sort();
+
+/** Opens the page of the task named `title` with a click on its row (WIT-61), the way an issue opens. */
+async function openTask(user: User, title: string) {
+  await user.click(await within(screen.getByRole("table", { name: "Tasks" })).findByRole("row", { name: title }));
+  await screen.findByRole("heading", { level: 1, name: title });
 }
+
+/** Back from a task's page to the list. */
+async function backToList(user: User) {
+  await user.click(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("button", { name: "Tasks" }));
+}
+
+/** The status the open task's page writes out. */
+const statusWord = () => screen.getByText("Status", { selector: "dt" }).nextElementSibling?.textContent;
 
 function seed() {
   const alpha = makeAgent({ display_name: "alpha", state: "BUSY" });
@@ -92,79 +118,70 @@ function seed() {
 }
 
 describe("Tasks screen", () => {
-  it("is reached from the sidebar and lists every Task with its status, attempts and detail", async () => {
+  it("is reached from the sidebar and lists every Task in its group, a parent with how many of its Tasks are done", async () => {
     const { core } = seed();
     await openTasks(core);
 
     expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
     expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
     expect(await screen.findByText("6 tasks")).toBeInTheDocument();
-    expect(screen.getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
-      "Objective",
-      "Task",
-      "Status",
-      "Attempts",
-      "Detail",
-      "",
-    ]);
-    expect(screen.getByRole("columnheader", { name: "Actions" })).toBeInTheDocument();
-    // Right panel stays available beside the screen.
-    expect(screen.getByRole("complementary", { name: "Orchestrator" })).toBeInTheDocument();
+    // No panel beside the list (WIT-47).
+    expect(screen.queryByRole("complementary")).toBeNull();
 
-    const running = within(row("Write the parser"));
-    expect(running.getByText("Parser")).toBeInTheDocument();
-    expect(running.getByText("RUNNING")).toBeInTheDocument();
-    expect(running.getByText("1 · RUNNING · alpha")).toBeInTheDocument();
-
-    const waiting = within(row("Document the parser"));
-    expect(waiting.getByText("CREATED")).toBeInTheDocument();
-    expect(waiting.getByText("0")).toBeInTheDocument();
-    expect(waiting.getByText("Waiting for Write the parser")).toHaveAttribute("title", expect.stringContaining("waiting.dependencies"));
-
-    const completed = within(row("Fix the login"));
-    expect(completed.getByText("COMPLETED")).toBeInTheDocument();
-    expect(completed.getByText("1 · COMPLETED · alpha")).toBeInTheDocument();
-    // A result is shortened to one line; the full text stays in the tooltip.
-    expect(completed.getByText("Fixed in auth.rs Tests pass")).toHaveAttribute("title", "Fixed in auth.rs\nTests pass");
-
-    const failed = within(row("Migrate the database"));
-    expect(failed.getByText("FAILED")).toBeInTheDocument();
-    // The last attempt ran on an Agent the Core no longer lists.
-    expect(failed.getByText("2 · FAILED · removed agent")).toBeInTheDocument();
-    expect(failed.getByText("The runtime failed twice")).toBeInTheDocument();
-
-    const cancelled = within(row("Archive the old tables"));
-    expect(cancelled.getByText("CANCELLED")).toBeInTheDocument();
-    expect(cancelled.getByText("A dependency failed")).toBeInTheDocument();
-
-    expect(within(row("Index the docs")).getByText("No agent is ready to take it")).toBeInTheDocument();
+    // An Objective sits where its most urgent Task does, with its Tasks under it (WIT-61).
+    expect(titles("In progress")).toEqual(["Document the parser", "Parser", "Write the parser"]);
+    expect(titles("Backlog")).toEqual(["Index the docs"]);
+    expect(titles("Done")).toEqual(["Archive the old tables", "Database", "Fix the login", "Migrate the database"]);
+    expect(screen.queryByRole("region", { name: "In review" })).toBeNull();
+    expect(within(row("Parser")).getByText("0/2")).toHaveAttribute("title", "0 of 2 done");
+    expect(row("Parser")).toHaveAttribute("aria-expanded", "true");
   });
 
-  it("shortens a long result and says when the Core truncated it", async () => {
+  it("opens a Task on a click with why it waits or ended, and goes back to the list", async () => {
+    const { core } = seed();
+    const { user } = await openTasks(core);
+
+    await openTask(user, "Index the docs");
+    expect(screen.getByText("No agent is ready to take it")).toBeInTheDocument();
+    expect(statusWord()).toBe("Ready");
+
+    await backToList(user);
+    await openTask(user, "Migrate the database");
+    expect(screen.getByText("The runtime failed twice")).toBeInTheDocument();
+    expect(statusWord()).toBe("Failed");
+
+    await backToList(user);
+    await openTask(user, "Fix the login");
+    expect(screen.getByText(/^Fixed in auth\.rs/)).toBeInTheDocument();
+    expect(statusWord()).toBe("Done");
+  });
+
+  it("shows a long result in full and says when the Core truncated it", async () => {
     const core = new FakeCore();
     core.objectives = [
       makeObjective([{ title: "Long one", status: "COMPLETED", result: { execution_id: "e", text: "x".repeat(400), truncated: true } }]),
     ];
-    await openTasks(core);
+    const { user } = await openTasks(core);
+    await openTask(user, "Long one");
 
-    const cell = within(row("Long one")).getByText(/^x+… \(truncated\)$/);
-    expect(cell.textContent!.length).toBeLessThan(160);
-    expect(cell).toHaveAttribute("title", "x".repeat(400));
+    expect(screen.getByText("x".repeat(400))).toBeInTheDocument();
+    expect(screen.getByText("(truncated)")).toBeInTheDocument();
   });
 
   it("says when a completed Task reported no final message", async () => {
     const core = new FakeCore();
     core.objectives = [makeObjective([{ title: "Silent", status: "COMPLETED", result: { execution_id: "e", text: null, truncated: false } }])];
-    await openTasks(core);
+    const { user } = await openTasks(core);
+    await openTask(user, "Silent");
 
-    expect(within(row("Silent")).getByText("Finished without a final message.")).toBeInTheDocument();
+    expect(screen.getByText("Finished without a final message.")).toBeInTheDocument();
   });
 
   it("shows an empty state with the next action", async () => {
     await openTasks(new FakeCore());
 
     expect(await screen.findByText("0 tasks")).toBeInTheDocument();
-    expect(screen.getByText("No tasks yet. Send an instruction to the orchestrator.")).toBeInTheDocument();
+    expect(screen.getByText("No tasks yet. Create one with New task.")).toBeInTheDocument();
   });
 
   it("shows the Core error and keeps the previous list when a read fails", async () => {
@@ -181,7 +198,7 @@ describe("Tasks screen", () => {
     expect(within(screen.getByRole("table", { name: "Tasks" })).getByText("Write the parser")).toBeInTheDocument();
   });
 
-  it("follows the Core without polling: a Task that moves updates its row", async () => {
+  it("follows the Core without polling: a Task that moves changes group", async () => {
     const { core, alpha } = seed();
     await openTasks(core);
     await within(screen.getByRole("table", { name: "Tasks" })).findByText("Index the docs");
@@ -196,39 +213,55 @@ describe("Tasks screen", () => {
       }),
     );
 
-    await waitFor(() => expect(within(row("Index the docs")).getByText("1 · RUNNING · alpha")).toBeInTheDocument());
+    await waitFor(() => expect(titles("In progress")).toContain("Index the docs"));
+    expect(screen.queryByRole("region", { name: "Backlog" })).toBeNull();
     expect(core.callsTo("listObjectives").length).toBe(reads + 1);
   });
 
   describe("Cancel", () => {
     it("is offered only for Tasks that have not ended, named after the Task", async () => {
       const { core } = seed();
-      await openTasks(core);
+      const { user } = await openTasks(core);
+
+      for (const title of ["Write the parser", "Document the parser", "Index the docs"]) {
+        await openTask(user, title);
+        expect(screen.getByRole("button", { name: `Cancel task ${title}` })).toBeInTheDocument();
+        await backToList(user);
+      }
+      for (const title of ["Fix the login", "Migrate the database", "Archive the old tables"]) {
+        await openTask(user, title);
+        expect(screen.queryByRole("button", { name: ACTIONS })).toBeNull();
+        await backToList(user);
+      }
+    });
+
+    it("is in the right-click menu of a Task that has not ended", async () => {
+      const { core } = seed();
+      const { user } = await openTasks(core);
       await screen.findByText("6 tasks");
 
-      const names = screen.getAllByRole("button", { name: /^Cancel task / }).map((button) => button.getAttribute("aria-label"));
-      expect(names).toEqual([
-        "Cancel task Write the parser",
-        "Cancel task Document the parser",
-        "Cancel task Index the docs",
-      ]);
-      expect(within(row("Fix the login")).queryByRole("button")).toBeNull();
-      expect(within(row("Migrate the database")).queryByRole("button")).toBeNull();
-      expect(within(row("Archive the old tables")).queryByRole("button")).toBeNull();
+      fireEvent.contextMenu(row("Index the docs"));
+      expect(await screen.findByRole("menuitem", { name: "Cancel" })).toBeInTheDocument();
+      fireEvent.contextMenu(row("Fix the login"));
+      expect(await screen.findByRole("menu", { name: "Actions for Fix the login" })).toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: "Cancel" })).toBeNull();
+
+      await user.click(screen.getByRole("menuitem", { name: "Open" }));
+      expect(await screen.findByRole("heading", { level: 1, name: "Fix the login" })).toBeInTheDocument();
     });
 
     it("cancels through the Core and shows the Task cancelled", async () => {
       const { core } = seed();
       const { user } = await openTasks(core);
-      await screen.findByText("6 tasks");
       const target = core.objectives[3].tasks[0];
+      await openTask(user, "Index the docs");
 
       await user.click(screen.getByRole("button", { name: "Cancel task Index the docs" }));
 
       expect(core.callsTo("cancelTask")).toEqual([[target.task_id]]);
-      await waitFor(() => expect(within(row("Index the docs")).getByText("CANCELLED")).toBeInTheDocument());
-      expect(within(row("Index the docs")).getByText("Cancelled by the user")).toBeInTheDocument();
-      expect(within(row("Index the docs")).queryByRole("button")).toBeNull();
+      await waitFor(() => expect(statusWord()).toBe("Cancelled"));
+      expect(screen.getByText("Cancelled by the user")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: ACTIONS })).toBeNull();
     });
 
     it("is disabled while the cancellation is in flight", async () => {
@@ -240,16 +273,13 @@ describe("Tasks screen", () => {
         return cancelTask(taskId);
       };
       const { user } = await openTasks(core);
-      await screen.findByText("6 tasks");
+      await openTask(user, "Index the docs");
 
       await user.click(screen.getByRole("button", { name: "Cancel task Index the docs" }));
-      const button = screen.getByRole("button", { name: "Cancel task Index the docs" });
-      expect(button).toBeDisabled();
-      expect(button).toHaveAttribute("title", "Cancelling…");
-      expect(screen.getByRole("button", { name: "Cancel task Write the parser" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Cancel task Index the docs" })).toBeDisabled();
 
       answer.resolve();
-      await waitFor(() => expect(within(row("Index the docs")).queryByRole("button")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("button", { name: ACTIONS })).toBeNull());
     });
 
     it("shows the Core's refusal and lets it be dismissed", async () => {
@@ -258,7 +288,7 @@ describe("Tasks screen", () => {
         throw errorDto("task.state_conflict", "The task already completed", { remediation: "Nothing to cancel." });
       };
       const { user } = await openTasks(core);
-      await screen.findByText("6 tasks");
+      await openTask(user, "Index the docs");
 
       await user.click(screen.getByRole("button", { name: "Cancel task Index the docs" }));
 
@@ -272,21 +302,33 @@ describe("Tasks screen", () => {
   });
 });
 
-describe("Orchestrator panel", () => {
-  it("creates an Objective with one Task from the instruction, in the project of the selected Agent", async () => {
-    const alpha = makeAgent({ display_name: "alpha", state: "READY", project_id: "project-2" });
+describe("Tasks screen: New task", () => {
+  /** The Tasks screen with the New task dialog open. */
+  async function openDialog(core: FakeCore, selectAgent?: string) {
+    const rendered = await renderApp(core);
+    if (selectAgent) await rendered.user.click(card(selectAgent));
+    await rendered.user.click(screen.getByRole("button", { name: "Tasks" }));
+    await screen.findByRole("heading", { name: "Tasks" });
+    await rendered.user.click(within(screen.getByRole("banner")).getByRole("button", { name: "New task" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "New task" }));
+    return { ...rendered, dialog };
+  }
+  const create = (dialog: ReturnType<typeof within>) => dialog.getByRole("button", { name: "Create task" });
+
+  it("creates an Objective with one Task from a title and a description, in the chosen project", async () => {
     const core = new FakeCore({
       projects: [makeProject(), makeProject({ project_id: "project-2", name: "other" })],
-      agents: [alpha],
+      agents: [makeAgent({ display_name: "alpha", state: "READY" })],
     });
-    const { user } = await renderApp(core);
-    await user.click(card("alpha"));
+    const { user, dialog } = await openDialog(core);
 
-    const text = "\n\n  Add a retry to the uploader  \nIt must back off, and log each attempt.\n";
-    await user.type(field(), text);
-    await user.click(orchestrator().getByRole("button", { name: "Send" }));
+    await user.selectOptions(dialog.getByRole("combobox", { name: "Project" }), "other");
+    await user.type(dialog.getByRole("textbox", { name: "Title" }), "Add a retry to the uploader");
+    await user.type(dialog.getByRole("textbox", { name: "Description" }), "It must back off,{Enter}and log each attempt.");
+    await user.click(create(dialog));
 
     await waitFor(() => expect(core.callsTo("createObjective")).toHaveLength(1));
+    // The task is not assigned to any Agent: the dispatcher chooses.
     expect(core.callsTo("createObjective")[0]).toEqual([
       {
         project_id: "project-2",
@@ -295,112 +337,91 @@ describe("Orchestrator panel", () => {
           {
             key: "task",
             title: "Add a retry to the uploader",
-            description: "Add a retry to the uploader  \nIt must back off, and log each attempt.",
+            description: "It must back off,\nand log each attempt.",
           },
         ],
       },
     ]);
-    // The task is not assigned to any Agent: the dispatcher chooses.
-    expect(field()).toHaveValue("");
-    const entry = await within(log()).findByRole("group", { name: "Objective Add a retry to the uploader" });
-    expect(within(entry).getByText("RUNNING")).toBeInTheDocument();
-    expect(within(entry).getByText("CREATED")).toBeInTheDocument();
-    // One Task with the title of its Objective: the title is not repeated.
-    expect(within(entry).getAllByText("Add a retry to the uploader")).toHaveLength(1);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // The Objective and its Task share the title, so it shows twice.
+    expect(within(screen.getByRole("table", { name: "Tasks" })).getAllByText("Add a retry to the uploader")[0]).toBeInTheDocument();
   });
 
-  it("uses the only project without a selected Agent", async () => {
-    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
-    const { user } = await renderApp(core);
-
-    await user.type(field(), "Review the build");
-    await user.click(orchestrator().getByRole("button", { name: "Send" }));
-
-    await waitFor(() => expect(core.callsTo("createObjective")).toHaveLength(1));
-    expect(core.callsTo("createObjective")[0][0]).toMatchObject({ project_id: "project-1", title: "Review the build" });
-  });
-
-  it("names the project the Task goes to, not the selected Agent, which may not run it", async () => {
+  it("starts on the project of the selected Agent", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY", project_id: "project-2" });
     const core = new FakeCore({
       projects: [makeProject(), makeProject({ project_id: "project-2", name: "other" })],
       agents: [alpha],
     });
-    const { user } = await renderApp(core);
-    await user.click(card("alpha"));
+    const { dialog } = await openDialog(core, "alpha");
 
-    expect(orchestrator().getByText(/project other/)).toBeInTheDocument();
+    expect(dialog.getByRole("combobox", { name: "Project" })).toHaveValue("project-2");
   });
 
-  it("keeps the instruction being written across a switch to the Console tab and back", async () => {
+  it("waits for a title, and a task with no description is told its title", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
-    const { user } = await renderApp(core);
+    const { user, dialog } = await openDialog(core);
 
-    await user.type(field(), "Half-written instruction");
-    await user.click(screen.getByRole("tab", { name: "Console" }));
-    await user.click(screen.getByRole("tab", { name: "Orchestrator" }));
-
-    expect(field()).toHaveValue("Half-written instruction");
-  });
-
-  it("turns control characters of the first line into spaces in the title only", async () => {
-    const core = new FakeCore();
-    const { user } = await renderApp(core);
-
-    fireEvent.change(field(), { target: { value: "Name\tValue\nkeep\tthis" } });
-    await user.click(orchestrator().getByRole("button", { name: "Send" }));
+    expect(create(dialog)).toBeDisabled();
+    expect(create(dialog)).toHaveAttribute("title", "Write a title first");
+    await user.type(dialog.getByRole("textbox", { name: "Title" }), "Review the build");
+    expect(create(dialog)).toBeEnabled();
+    await user.click(create(dialog));
 
     await waitFor(() => expect(core.callsTo("createObjective")).toHaveLength(1));
-    const [request] = core.callsTo("createObjective")[0] as [{ title: string; tasks: { description: string }[] }];
-    expect(request.title).toBe("Name Value");
-    expect(request.tasks[0].description).toBe("Name\tValue\nkeep\tthis");
+    expect(core.callsTo("createObjective")[0][0]).toMatchObject({
+      project_id: "project-1",
+      tasks: [{ title: "Review the build", description: "Review the build" }],
+    });
   });
 
-  it("sends with Enter and keeps Shift+Enter as a new line", async () => {
+  it("limits the title to 200 characters and turns control characters into spaces", async () => {
     const core = new FakeCore();
-    const { user } = await renderApp(core);
+    const { user, dialog } = await openDialog(core);
+    const title = dialog.getByRole("textbox", { name: "Title" });
 
-    await user.type(field(), "First line");
-    fireEvent.keyDown(field(), { key: "Enter", shiftKey: true });
+    expect(title).toHaveAttribute("maxlength", "200");
+    fireEvent.change(title, { target: { value: "Name\tValue" } });
+    await user.click(create(dialog));
+
+    await waitFor(() => expect(core.callsTo("createObjective")).toHaveLength(1));
+    expect(core.callsTo("createObjective")[0][0]).toMatchObject({ title: "Name Value" });
+  });
+
+  it("creates with Ctrl+Enter and keeps Enter as a new line in the description", async () => {
+    const core = new FakeCore();
+    const { user, dialog } = await openDialog(core);
+
+    await user.type(dialog.getByRole("textbox", { name: "Title" }), "First task");
+    await user.type(dialog.getByRole("textbox", { name: "Description" }), "line one{Enter}line two");
     expect(core.callsTo("createObjective")).toEqual([]);
-
-    await user.type(field(), "{Enter}");
-    await waitFor(() => expect(core.callsTo("createObjective")).toHaveLength(1));
-  });
-
-  it("cuts the title to 200 characters and sends the whole text as the description", async () => {
-    const core = new FakeCore();
-    const { user } = await renderApp(core);
-    const long = "é".repeat(260);
-
-    fireEvent.change(field(), { target: { value: `${long}\nsecond line` } });
-    await user.click(orchestrator().getByRole("button", { name: "Send" }));
+    await user.keyboard("{Control>}{Enter}{/Control}");
 
     await waitFor(() => expect(core.callsTo("createObjective")).toHaveLength(1));
-    const [request] = core.callsTo("createObjective")[0] as [{ title: string; tasks: { title: string; description: string }[] }];
-    expect(request.title).toBe("é".repeat(200));
-    expect(request.tasks[0].title).toBe("é".repeat(200));
-    expect(request.tasks[0].description).toBe(`${long}\nsecond line`);
+    expect(core.callsTo("createObjective")[0][0]).toMatchObject({
+      tasks: [{ description: "line one\nline two" }],
+    });
   });
 
-  it("keeps the instruction and shows the Core's error when the Objective is refused", async () => {
+  it("keeps the dialog and its text and shows the Core's error when the Objective is refused", async () => {
     const core = new FakeCore();
     core.createObjective = async () => {
       throw errorDto("objective.invalid", "The description is too long", { remediation: "Shorten the instruction." });
     };
-    const { user } = await renderApp(core);
+    const { user, dialog } = await openDialog(core);
 
-    await user.type(field(), "Do everything");
-    await user.click(orchestrator().getByRole("button", { name: "Send" }));
+    await user.type(dialog.getByRole("textbox", { name: "Title" }), "Do everything");
+    await user.click(create(dialog));
 
-    const notice = await orchestrator().findByRole("alert");
+    const notice = await dialog.findByRole("alert");
     expect(notice).toHaveTextContent("The description is too long");
-    expect(field()).toHaveValue("Do everything");
+    expect(dialog.getByRole("textbox", { name: "Title" })).toHaveValue("Do everything");
+    expect(create(dialog)).toBeEnabled();
     await user.click(within(notice).getByRole("button", { name: "Dismiss" }));
-    expect(orchestrator().queryByRole("alert")).toBeNull();
+    expect(dialog.queryByRole("alert")).toBeNull();
   });
 
-  it("sends once while the Core is answering", async () => {
+  it("creates once while the Core is answering", async () => {
     const core = new FakeCore();
     const answer = deferred<void>();
     const createObjective = core.createObjective.bind(core);
@@ -408,169 +429,87 @@ describe("Orchestrator panel", () => {
       await answer.promise;
       return createObjective(request);
     };
-    const { user } = await renderApp(core);
+    const { user, dialog } = await openDialog(core);
 
-    await user.type(field(), "Slow one");
-    await user.click(orchestrator().getByRole("button", { name: "Send" }));
-    expect(orchestrator().getByRole("button", { name: "Send" })).toBeDisabled();
-    await user.type(field(), "{Enter}");
+    await user.type(dialog.getByRole("textbox", { name: "Title" }), "Slow one");
+    await user.click(create(dialog));
+    expect(create(dialog)).toBeDisabled();
+    await user.keyboard("{Control>}{Enter}{/Control}");
 
     answer.resolve();
-    await waitFor(() => expect(field()).toHaveValue(""));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(core.callsTo("createObjective")).toHaveLength(1);
   });
 
-  it("starts a new conversation that leaves the Objectives so far in the Tasks list", async () => {
-    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
-    const { user } = await renderApp(core);
-    const newConversation = () => orchestrator().getByRole("button", { name: "New conversation" });
-    // Nothing to leave yet.
-    expect(newConversation()).toBeDisabled();
+  it("closes with Cancel or Escape and creates nothing", async () => {
+    const core = new FakeCore();
+    const { user, dialog } = await openDialog(core);
 
-    await user.type(field(), "First question");
-    await user.click(orchestrator().getByRole("button", { name: "Send" }));
-    await within(log()).findByRole("group", { name: "Objective First question" });
-    expect(newConversation()).toBeEnabled();
+    await user.type(dialog.getByRole("textbox", { name: "Title" }), "Never mind");
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
 
-    await user.click(newConversation());
-    expect(await within(log()).findByText("No instructions yet. Describe a task below.")).toBeInTheDocument();
-    // Showing the Console and back keeps the new conversation.
-    await user.click(screen.getByRole("tab", { name: "Console" }));
-    await user.click(screen.getByRole("tab", { name: "Orchestrator" }));
-    expect(within(log()).queryByRole("group")).toBeNull();
-
-    await user.type(field(), "Second question");
-    await user.click(orchestrator().getByRole("button", { name: "Send" }));
-    await within(log()).findByRole("group", { name: "Objective Second question" });
-    expect(within(log()).queryByRole("group", { name: "Objective First question" })).toBeNull();
-    expect(core.callsTo("createObjective")).toHaveLength(2);
-
-    // The Core keeps the first Objective, so the Tasks list still shows it.
-    await user.click(screen.getByRole("button", { name: "Tasks" }));
-    await screen.findByRole("heading", { name: "Tasks" });
-    // Objective and Task share the title here, so each text appears twice.
-    const table = within(screen.getByRole("table", { name: "Tasks" }));
-    expect(table.getAllByText("First question")[0]).toBeInTheDocument();
-    expect(table.getAllByText("Second question")[0]).toBeInTheDocument();
+    await user.click(within(screen.getByRole("banner")).getByRole("button", { name: "New task" }));
+    expect(await screen.findByRole("dialog", { name: "New task" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(core.callsTo("createObjective")).toEqual([]);
   });
 
-  it("keeps the current conversation in the Core, so a restart of the app shows the same one", async () => {
-    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
-    const first = await renderApp(core);
-    await first.user.type(field(), "Kept question");
-    await first.user.click(orchestrator().getByRole("button", { name: "Send" }));
-    await within(log()).findByRole("group", { name: "Objective Kept question" });
-    await first.user.click(orchestrator().getByRole("button", { name: "New conversation" }));
-    await waitFor(() => expect(core.callsTo("createConversation")).toHaveLength(1));
-    first.unmount();
-
-    await renderApp(core);
-    expect(await within(log()).findByText("No instructions yet. Describe a task below.")).toBeInTheDocument();
-    expect(core.conversations).toHaveLength(2);
-  });
-
-  it("opens an earlier conversation read-only from the History until the current one is picked again", async () => {
-    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
-    core.objectives = [makeObjective([{ status: "COMPLETED" }], { title: "Earlier question" })];
-    const { user } = await renderApp(core);
-    await user.click(orchestrator().getByRole("button", { name: "New conversation" }));
-    expect(await within(log()).findByText("No instructions yet. Describe a task below.")).toBeInTheDocument();
-
-    await user.click(orchestrator().getByRole("button", { name: "History" }));
-    const history = orchestrator().getByRole("list", { name: "Conversations" });
-    const items = within(history).getAllByRole("button");
-    expect(items).toHaveLength(2);
-    expect(items[0]).toHaveTextContent("Empty conversation");
-    expect(items[0]).toHaveTextContent("· current");
-
-    await user.click(within(history).getByRole("button", { name: /Earlier question/ }));
-    expect(within(log()).getByRole("group", { name: "Objective Earlier question" })).toBeInTheDocument();
-    expect(field()).toBeDisabled();
-    expect(orchestrator().getByRole("button", { name: "Send" })).toBeDisabled();
-
-    await user.click(orchestrator().getByRole("button", { name: "Back to current" }));
-    expect(await within(log()).findByText("No instructions yet. Describe a task below.")).toBeInTheDocument();
-    expect(field()).toBeEnabled();
-  });
-
-  it("shows the Objectives oldest first with their status, the waiting message and the result", async () => {
+  it("is reached from the New task button of a direct chat", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
     const { user } = await renderApp(core);
+    await openChat(user, "alpha");
 
-    await user.type(field(), "Summarise the repo");
-    await user.click(orchestrator().getByRole("button", { name: "Send" }));
-    const entry = await within(log()).findByRole("group", { name: "Objective Summarise the repo" });
+    await user.click(within(chatPane()).getByRole("button", { name: "New task" }));
+
+    expect(await screen.findByRole("heading", { name: "Tasks" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
+  });
+});
+
+describe("Chats: tasks strip", () => {
+  it("lists only the Objectives that run or wait, and drops one once it ends", async () => {
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
+    core.objectives = [makeObjective([{ title: "Summarise the repo", status: "RUNNING" }], { title: "Summarise" })];
+    await renderChats(core);
+    await within(tasksStrip()).findByRole("group", { name: "Objective Summarise" });
     const task = core.objectives[0].tasks[0];
 
     act(() =>
       core.updateTask(task.task_id, {
-        status: "READY",
-        waiting: { code: "waiting.no_available_agent", message: "No agent is ready to take it", excluded: [] },
-      }),
-    );
-    expect(await within(entry).findByText("No agent is ready to take it")).toBeInTheDocument();
-
-    act(() => core.updateTask(task.task_id, { status: "RUNNING", waiting: null, attempts: [makeAttempt("a-1")] }));
-    await waitFor(() => expect(within(entry).queryByText("No agent is ready to take it")).toBeNull());
-    expect(await orchestrator().findByText("1 running")).toBeInTheDocument();
-
-    act(() =>
-      core.updateTask(task.task_id, {
         status: "COMPLETED",
-        result: { execution_id: "e-1", text: "The repo has 3 crates.\nAll build.", truncated: false },
+        result: { execution_id: "e-1", text: "The repo has 3 crates.", truncated: false },
       }),
     );
-    const result = await within(entry).findByText(/The repo has 3 crates\./);
-    expect(result.textContent).toBe("The repo has 3 crates.\nAll build.");
-    expect(within(entry).getAllByText("COMPLETED")).toHaveLength(2); // the Objective and its Task
-    expect(orchestrator().getByText("ready")).toBeInTheDocument();
-    // No Cancel once nothing runs.
-    expect(within(entry).queryByRole("button", { name: /^Cancel/ })).toBeNull();
+
+    // What the Task did is in the feed of the Agent that ran it, and in the Tasks list.
+    await waitFor(() => expect(orchestrator().queryByRole("region", { name: "Tasks" })).toBeNull());
   });
 
-  it("lists the Objectives oldest first, with the Tasks of each and the cause of the ones that did not finish", async () => {
+  it("leads to the Tasks screen", async () => {
     const core = new FakeCore();
-    const first = makeObjective([{ title: "Fix", status: "FAILED", cause: { code: "task.attempts_exhausted", message: "The runtime crashed" } }], { title: "Older" });
-    const second = makeObjective(
-      [
-        { title: "Build it", status: "COMPLETED", result: { execution_id: "e", text: "Built", truncated: false } },
-        { title: "Ship it", status: "CANCELLED", cause: { code: "task.cancelled", message: "Cancelled by the user" } },
-      ],
-      { title: "Newer" },
-    );
-    core.objectives = [first, second];
-    await renderApp(core);
+    core.objectives = [makeObjective([{ title: "Long job", status: "RUNNING" }], { title: "Jobs" })];
+    const { user } = await renderChats(core);
 
-    const groups = await within(log()).findAllByRole("group");
-    expect(groups.map((group) => group.getAttribute("aria-label"))).toEqual(["Objective Older", "Objective Newer"]);
+    await user.click(await within(tasksStrip()).findByRole("button", { name: "View all tasks" }));
 
-    const older = within(groups[0]);
-    expect(older.getAllByText("FAILED")).toHaveLength(2);
-    expect(older.getByText("The runtime crashed")).toHaveAttribute("title", "task.attempts_exhausted");
-    // A Task with its own title is named.
-    const newer = within(groups[1]);
-    expect(newer.getByText("Build it")).toBeInTheDocument();
-    expect(newer.getByText("Built")).toBeInTheDocument();
-    expect(newer.getByText("Ship it")).toBeInTheDocument();
-    expect(newer.getByText("Cancelled by the user")).toBeInTheDocument();
-    expect(newer.getAllByText("CANCELLED")).toHaveLength(2); // the Objective and the Task
+    expect(await screen.findByRole("heading", { name: "Tasks" })).toBeInTheDocument();
   });
 
-  it("cancels a running Objective through the Core and drops its Cancel button", async () => {
+  it("cancels a running Objective through the Core and drops it from the strip", async () => {
     const core = new FakeCore();
     const running = makeObjective([{ title: "Long job", status: "RUNNING" }, { title: "Next job", status: "CREATED" }], { title: "Jobs" });
     const done = makeObjective([{ title: "Old job", status: "COMPLETED" }], { title: "Done" });
     core.objectives = [running, done];
-    const { user } = await renderApp(core);
+    const { user } = await renderChats(core);
 
-    const cancel = await within(log()).findByRole("button", { name: "Cancel objective Jobs" });
-    expect(within(log()).queryByRole("button", { name: "Cancel objective Done" })).toBeNull();
+    const cancel = await within(tasksStrip()).findByRole("button", { name: "Cancel objective Jobs" });
+    expect(within(tasksStrip()).queryByRole("group", { name: "Objective Done" })).toBeNull();
     await user.click(cancel);
 
     expect(core.callsTo("cancelObjective")).toEqual([[running.objective_id]]);
-    await waitFor(() => expect(within(log()).queryByRole("button", { name: "Cancel objective Jobs" })).toBeNull());
-    const entry = within(within(log()).getByRole("group", { name: "Objective Jobs" }));
-    expect(entry.getAllByText("CANCELLED")).toHaveLength(3); // the Objective and its two Tasks
+    await waitFor(() => expect(orchestrator().queryByRole("region", { name: "Tasks" })).toBeNull());
   });
 
   it("shows the Core's error when a cancellation is refused", async () => {
@@ -579,22 +518,12 @@ describe("Orchestrator panel", () => {
     core.cancelObjective = async () => {
       throw errorDto("objective.not_found", "No such objective", { category: "internal" });
     };
-    const { user } = await renderApp(core);
+    const { user } = await renderChats(core);
 
-    await user.click(await within(log()).findByRole("button", { name: "Cancel objective Jobs" }));
+    await user.click(await within(tasksStrip()).findByRole("button", { name: "Cancel objective Jobs" }));
 
     expect(await orchestrator().findByRole("alert")).toHaveTextContent("No such objective");
-    expect(within(log()).getByRole("button", { name: "Cancel objective Jobs" })).toBeEnabled();
-  });
-
-  it("counts the running Tasks in the status", async () => {
-    const core = new FakeCore();
-    core.objectives = [
-      makeObjective([{ title: "A", status: "RUNNING" }, { title: "B", status: "RUNNING" }, { title: "C", status: "READY" }]),
-    ];
-    await renderApp(core);
-
-    expect(await orchestrator().findByText("2 running")).toBeInTheDocument();
+    expect(within(tasksStrip()).getByRole("button", { name: "Cancel objective Jobs" })).toBeEnabled();
   });
 });
 
@@ -602,13 +531,13 @@ describe("BUSY Agent", () => {
   it("shows BUSY on its card, takes no instruction and still stops", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "BUSY", current_execution_id: "execution-1" });
     const core = new FakeCore({ agents: [alpha] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
 
     const inCard = within(card("alpha"));
     expect(inCard.getByRole("img", { name: "BUSY" })).toBeInTheDocument();
 
-    await user.click(card("alpha"));
-    const panel = within(screen.getByRole("complementary", { name: "Agent console" }));
+    await openChat(user, "alpha");
+    const panel = within(chatPane());
     const box = panel.getByRole("textbox", { name: "Instruction for alpha" });
     expect(box).toBeDisabled();
     expect(box).toHaveAttribute("placeholder", "This agent is running a task. Cancel the task to send instructions.");
@@ -627,9 +556,9 @@ describe("BUSY Agent", () => {
   it("frees the instruction box when the Task ends", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "BUSY", current_execution_id: "execution-1" });
     const core = new FakeCore({ agents: [alpha] });
-    const { user } = await renderApp(core, { tab: "console" });
-    await user.click(card("alpha"));
-    const panel = within(screen.getByRole("complementary", { name: "Agent console" }));
+    const { user } = await renderApp(core);
+    await openChat(user, "alpha");
+    const panel = within(chatPane());
     expect(panel.getByRole("textbox", { name: "Instruction for alpha" })).toBeDisabled();
 
     act(() => core.transition(alpha.agent_id, "READY", { current_execution_id: null }));
@@ -695,31 +624,32 @@ describe("Tasks screen: routing decisions", () => {
     return { core, alpha, beta };
   }
 
-  const routingRows = () =>
-    within(screen.getByRole("table", { name: "Tasks" }))
-      .getAllByRole("row")
-      .filter((candidate) => within(candidate).queryByText(/^Attempt \d+$/) !== null);
+  /** The routing decisions on the open task's page, one disclosure per attempt that has one. */
+  const decisions = () => screen.queryAllByText(/^Attempt \d+$/).map((attempt) => attempt.closest("details") as HTMLElement);
 
   it("shows the mode, the selected Agent and runtime and the rule applied, only for an attempt that has a decision", async () => {
     const { core } = routed();
-    await openTasks(core);
+    const { user } = await openTasks(core);
+    // The list shows one line per task; the decision is on the task's page.
+    await openTask(user, "Old attempt");
+    expect(decisions()).toHaveLength(0);
+    await backToList(user);
+    await openTask(user, "Route me");
 
-    const rows = routingRows();
-    expect(rows).toHaveLength(1);
-    const decision = within(rows[0]);
+    expect(decisions()).toHaveLength(1);
+    const decision = within(decisions()[0]);
     expect(decision.getByText("Attempt 1")).toBeInTheDocument();
     expect(decision.getByText("auto")).toBeInTheDocument();
     expect(decision.getByText("alpha")).toBeInTheDocument();
     expect(decision.getByText("Claude Code")).toBeInTheDocument();
     expect(decision.getByText("rule prefer-idle")).toBeInTheDocument();
-    // The attempt without a decision keeps its row as it was.
-    expect(within(row("Old attempt")).getByText("1 · COMPLETED · alpha")).toBeInTheDocument();
   });
 
   it("keeps the fallbacks, the exclusions and the reasons behind a disclosure", async () => {
     const { core } = routed();
     const { user } = await openTasks(core);
-    const decision = within(routingRows()[0]);
+    await openTask(user, "Route me");
+    const decision = within(decisions()[0]);
     const excluded = decision.getByText(/The runtime has no interactive terminal/);
     expect(excluded).not.toBeVisible();
 
@@ -762,18 +692,21 @@ describe("Tasks screen: routing decisions", () => {
       ]),
     ];
     const { user } = await openTasks(core);
+    await openTask(user, "Plain wait");
+    expect(screen.queryByText(/^Router excluded/)).toBeNull();
+    await backToList(user);
+    await openTask(user, "Needs a heartbeat");
 
-    const table = within(screen.getByRole("table", { name: "Tasks" }));
-    expect(table.getAllByText(/^Router excluded/)).toHaveLength(1);
-    const summary = table.getByText("Router excluded 1 agent");
-    const reason = table.getByText(/runtime codex does not declare heartbeat/);
+    const summary = screen.getByText("Router excluded 1 agent");
+    const exclusions = within(summary.closest("details") as HTMLElement);
+    const reason = exclusions.getByText(/runtime codex does not declare heartbeat/);
     expect(reason).not.toBeVisible();
 
     await user.click(summary);
 
     expect(reason).toBeVisible();
-    expect(table.getByText("routing.capability_missing")).toBeVisible();
-    expect(table.getByText("beta")).toBeVisible();
+    expect(exclusions.getByText("routing.capability_missing")).toBeVisible();
+    expect(exclusions.getByText("beta")).toBeVisible();
   });
 
   it("says when the Router selected nobody, and still shows a Task that waits because nothing is routable", async () => {
@@ -804,13 +737,10 @@ describe("Tasks screen: routing decisions", () => {
       ]),
     ];
     const { user } = await openTasks(core);
+    await openTask(user, "Nobody fits");
 
-    const waiting = within(row("Nobody fits"));
-    expect(waiting.getByText("No agent can take it: none has the git capability")).toHaveAttribute(
-      "title",
-      expect.stringContaining("waiting.not_routable"),
-    );
-    const decision = within(routingRows()[0]);
+    expect(screen.getByText("No agent can take it: none has the git capability")).toBeInTheDocument();
+    const decision = within(decisions()[0]);
     expect(decision.getByText("policy")).toBeInTheDocument();
     expect(decision.getByText("No agent selected")).toBeInTheDocument();
     expect(decision.queryByText(/^rule /)).toBeNull();
@@ -829,31 +759,38 @@ describe("Tasks screen: BLOCKED tasks (ADR 0020)", () => {
     return core;
   }
 
-  it("shows why it is blocked and lets a person approve it through the Core", async () => {
+  it("sits under In review, shows why it is blocked and lets a person approve it through the Core", async () => {
     const core = blocked("verification.failed", "`npm test` exited with 1 (expected 0)");
     const { user } = await openTasks(core);
-    const cells = within(await waitFor(() => row("Fix the slug")));
-    expect(cells.getByText("BLOCKED")).toBeInTheDocument();
-    expect(cells.getByText("`npm test` exited with 1 (expected 0)")).toBeInTheDocument();
-    expect(cells.getByRole("button", { name: "Retry task Fix the slug" })).toBeInTheDocument();
-    expect(cells.getByRole("button", { name: "Cancel task Fix the slug" })).toBeInTheDocument();
+    await waitFor(() => expect(titles("In review")).toEqual(["Fix the slug"]));
+    // The list offers the approval at once, beside the row.
+    expect(within(row("Fix the slug")).getByRole("button", { name: "Approve task Fix the slug" })).toBeInTheDocument();
+    await openTask(user, "Fix the slug");
+    expect(statusWord()).toBe("In review");
+    // The Core's sentence is a command line: the plain one shows, and the command is behind Show details.
+    expect(screen.getByText(/The check for this task failed\./)).toBeInTheDocument();
+    expect(screen.queryByText("`npm test` exited with 1 (expected 0)")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show details" }));
+    expect(screen.getByText("`npm test` exited with 1 (expected 0)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry task Fix the slug" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel task Fix the slug" })).toBeInTheDocument();
 
-    await user.click(cells.getByRole("button", { name: "Approve task Fix the slug" }));
+    await user.click(screen.getByRole("button", { name: "Approve task Fix the slug" }));
 
     expect(core.callsTo("approveTask")).toHaveLength(1);
-    await waitFor(() => expect(within(row("Fix the slug")).getByText("COMPLETED")).toBeInTheDocument());
+    await waitFor(() => expect(statusWord()).toBe("Done"));
   });
 
   it("offers only a retry when something other than the verification blocks it", async () => {
     const core = blocked("runtime.turn_failed", "The runtime said no");
     const { user } = await openTasks(core);
-    const cells = within(await waitFor(() => row("Fix the slug")));
-    expect(cells.queryByRole("button", { name: "Approve task Fix the slug" })).toBeNull();
+    await openTask(user, "Fix the slug");
+    expect(screen.queryByRole("button", { name: "Approve task Fix the slug" })).toBeNull();
 
-    await user.click(cells.getByRole("button", { name: "Retry task Fix the slug" }));
+    await user.click(screen.getByRole("button", { name: "Retry task Fix the slug" }));
 
     expect(core.callsTo("retryTask")).toHaveLength(1);
-    await waitFor(() => expect(within(row("Fix the slug")).getByText("READY")).toBeInTheDocument());
+    await waitFor(() => expect(statusWord()).toBe("Ready"));
   });
 
   /** A Task blocked by a failed `npm test`, with the attempt that ran it. */
@@ -881,20 +818,19 @@ describe("Tasks screen: BLOCKED tasks (ADR 0020)", () => {
   it("shows what the check did and the agent reported, and approves the attempt it showed", async () => {
     const { core, task } = failed();
     const { user } = await openTasks(core);
-    const summary = await screen.findByText("Verification · npm test exit 1 (expected 0)");
-    expect(screen.queryByText("I changed slug.js")).not.toBeVisible();
-
-    await user.click(summary);
+    await openTask(user, "Fix the slug");
+    // A BLOCKED task waits for the person: what the check did and the agent said are open before Approve.
+    expect(screen.getByText("Verification · npm test exit 1 (expected 0)")).toBeInTheDocument();
 
     expect(screen.getByText("npm test (expected exit 0, timeout 120 s)")).toBeVisible();
     expect(screen.getByText("failed · 1.9 s")).toBeVisible();
     expect(screen.getByText("AssertionError: 'ação-rápida' == 'acao-rapida'")).toBeVisible();
     expect(screen.getByText("I changed slug.js")).toBeVisible();
 
-    await user.click(within(row("Fix the slug")).getByRole("button", { name: "Approve task Fix the slug" }));
+    await user.click(screen.getByRole("button", { name: "Approve task Fix the slug" }));
 
     expect(core.callsTo("approveTask")).toEqual([[task.task_id, task.attempts[0].execution_id]]);
-    await waitFor(() => expect(within(row("Fix the slug")).getByText("COMPLETED")).toBeInTheDocument());
+    await waitFor(() => expect(statusWord()).toBe("Done"));
     expect(await screen.findByText("Verification · npm test exit 1 (expected 0) · 1 decision")).toBeInTheDocument();
     await user.click(screen.getByText(/1 decision/));
     expect(screen.getByText(/^approve · desktop · user · /)).toBeInTheDocument();
@@ -903,11 +839,11 @@ describe("Tasks screen: BLOCKED tasks (ADR 0020)", () => {
   it("shows the Core's refusal when the task moved on from the attempt shown, and decides nothing", async () => {
     const { core, task } = failed();
     const { user } = await openTasks(core);
-    await screen.findByText("Verification · npm test exit 1 (expected 0)");
+    await openTask(user, "Fix the slug");
     // The Core got a newer attempt that the screen has not read yet.
     core.objectives[0].tasks[0].attempts.push(makeAttempt(task.attempts[0].agent_id, { attempt_number: 2 }));
 
-    await user.click(within(row("Fix the slug")).getByRole("button", { name: "Retry task Fix the slug" }));
+    await user.click(screen.getByRole("button", { name: "Retry task Fix the slug" }));
 
     expect(await screen.findByText("The task has moved on from the attempt you looked at")).toBeInTheDocument();
     expect(core.objectives[0].tasks[0].decisions).toEqual([]);
@@ -923,7 +859,8 @@ describe("Tasks screen: BLOCKED tasks (ADR 0020)", () => {
       return approveTask(taskId, executionId);
     };
     const { user } = await openTasks(core);
-    const button = await screen.findByRole("button", { name: "Approve task Fix the slug" });
+    await openTask(user, "Fix the slug");
+    const button = screen.getByRole("button", { name: "Approve task Fix the slug" });
 
     await user.click(button);
 
@@ -931,7 +868,7 @@ describe("Tasks screen: BLOCKED tasks (ADR 0020)", () => {
     expect(screen.getByRole("button", { name: "Retry task Fix the slug" })).toBeDisabled();
     await user.click(button);
     answer.resolve();
-    await waitFor(() => expect(within(row("Fix the slug")).getByText("COMPLETED")).toBeInTheDocument());
+    await waitFor(() => expect(statusWord()).toBe("Done"));
     expect(core.callsTo("approveTask")).toHaveLength(1);
   });
 });

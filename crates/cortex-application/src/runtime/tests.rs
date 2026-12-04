@@ -547,7 +547,8 @@ fn events_of_an_earlier_session_never_reach_the_current_one() {
 #[test]
 fn the_work_phase_follows_what_the_runtime_reports_and_ends_with_the_session() {
     use cortex_domain::work::{
-        AgentWork, PlanStepStatus, RuntimeActivity, StepProgress, ToolKind, WorkPhase, WorkTurn,
+        AgentWork, PlanStepStatus, RuntimeActivity, StepProgress, ToolDetail, ToolKind, WorkPhase,
+        WorkTurn,
     };
 
     let fixture = Fixture::new();
@@ -586,6 +587,7 @@ fn the_work_phase_follows_what_the_runtime_reports_and_ends_with_the_session() {
         tool: ToolKind::Execute {
             command: Some("cargo test".to_owned()),
         },
+        detail: ToolDetail::default(),
     });
     assert_eq!(
         fixture.api.agent_work(id).snapshot.phase,
@@ -594,10 +596,12 @@ fn the_work_phase_follows_what_the_runtime_reports_and_ends_with_the_session() {
     session.emit_activity(RuntimeActivity::ToolFinished {
         call_id: "t1".to_owned(),
         succeeded: false,
+        output: None,
     });
     session.emit_activity(RuntimeActivity::ToolStarted {
         call_id: "e1".to_owned(),
         tool: ToolKind::Edit,
+        detail: ToolDetail::default(),
     });
     session.emit_activity(RuntimeActivity::PlanUpdated {
         steps: vec![PlanStepStatus::Completed, PlanStepStatus::InProgress],
@@ -677,18 +681,31 @@ fn input_reaches_a_ready_agent_and_its_output_is_read_by_cursor() {
 
     assert_eq!(runtime(&fixture).sessions()[0].inputs(), ["hello", "again"]);
     let all = fixture.api.agent_output(id, None).unwrap();
-    assert_eq!(texts(&all), ["echo: hello", "a warning", "echo: again"]);
-    assert_eq!(all.lines[1].stream, OutputStream::Stderr);
+    // Each input is a `message` line of the feed, ahead of what it caused.
+    let streams: Vec<_> = all.lines.iter().map(|line| line.stream).collect();
+    assert_eq!(
+        streams,
+        [
+            OutputStream::Event,
+            OutputStream::Stdout,
+            OutputStream::Stderr,
+            OutputStream::Event,
+            OutputStream::Stdout
+        ]
+    );
+    assert_eq!(texts(&all)[1..3], ["echo: hello", "a warning"]);
+    assert_eq!(texts(&all)[4], "echo: again");
     let after_first = fixture
         .api
-        .agent_output(id, Some(all.lines[0].seq))
+        .agent_output(id, Some(all.lines[1].seq))
         .unwrap();
-    assert_eq!(texts(&after_first), ["a warning", "echo: again"]);
+    assert_eq!(texts(&after_first)[0], "a warning");
+    assert_eq!(texts(&after_first)[2], "echo: again");
     // Output outlives the session, until the Agent is removed.
     fixture.api.stop_agent(id).unwrap();
-    assert_eq!(fixture.api.agent_output(id, None).unwrap().lines.len(), 3);
+    assert_eq!(fixture.api.agent_output(id, None).unwrap().lines.len(), 5);
     // QA-002: every line was kept for the next run too.
-    assert_eq!(fixture.transcripts.kept(id).unwrap().len(), 3);
+    assert_eq!(fixture.transcripts.kept(id).unwrap().len(), 5);
     fixture.api.remove_agent(id).unwrap();
     assert_eq!(
         fixture.api.agent_output(id, None).unwrap_err().code(),
@@ -718,6 +735,193 @@ fn the_kept_transcript_is_redacted() {
     assert_eq!(kept.len(), 1);
     assert!(!kept[0].1.contains(&credential), "{}", kept[0].1);
     assert!(kept[0].1.ends_with("done"), "{}", kept[0].1);
+}
+
+/// The lines as the `kind` of each feed entry or the text of the rest, in
+/// the order the buffer holds them.
+fn outline(slice: &OutputSlice) -> Vec<String> {
+    slice
+        .lines
+        .iter()
+        .map(|line| match line.stream {
+            OutputStream::Event => entry(&line.text)["kind"].as_str().unwrap().to_owned(),
+            _ => line.text.clone(),
+        })
+        .collect()
+}
+
+fn entry(text: &str) -> serde_json::Value {
+    serde_json::from_str(text).unwrap()
+}
+
+/// WIT-30: what a runtime reports becomes lines of the feed among its text,
+/// in the order it came, kept for the next run and redacted first.
+#[test]
+fn what_the_runtime_reports_is_kept_as_feed_lines_among_the_text_and_redacted() {
+    use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolDetail, ToolKind};
+
+    let fixture = Fixture::new();
+    let project = fixture.api.create_project("Cortex", &fixture.root).unwrap();
+    fixture
+        .runtimes
+        .fake(TURN_RUNTIME)
+        .set_turns(FakeTurns::Hold);
+    let agent = fixture
+        .api
+        .create_agent(CreateAgentRequest {
+            display_name: "Coder".to_owned(),
+            project_id: project.project_id().clone(),
+            runtime_id: TURN_RUNTIME.to_owned(),
+            config: BTreeMap::new(),
+            interaction: InteractionMode::Structured,
+            role: Default::default(),
+        })
+        .unwrap();
+    let id = agent.agent_id();
+    fixture.api.start_agent(id).unwrap();
+    fixture.api.send_to_agent(id, "fix the tests").unwrap();
+    let session = fixture.runtimes.fake(TURN_RUNTIME).sessions()[0].clone();
+    let secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
+
+    session.emit_output(OutputStream::Stdout, "looking");
+    session.emit_activity(RuntimeActivity::ToolStarted {
+        call_id: "r1".to_owned(),
+        tool: ToolKind::Read,
+        detail: ToolDetail {
+            name: Some("Read".to_owned()),
+            target: Some("src/lib.rs".to_owned()),
+        },
+    });
+    session.emit_activity(RuntimeActivity::ToolFinished {
+        call_id: "r1".to_owned(),
+        succeeded: true,
+        output: Some("fn main() {}".to_owned()),
+    });
+    session.emit_output(OutputStream::Stdout, "running it");
+    session.emit_activity(RuntimeActivity::ToolStarted {
+        call_id: "x1".to_owned(),
+        tool: ToolKind::Execute {
+            command: Some(format!("curl -H 'Authorization: {secret}' https://x")),
+        },
+        detail: ToolDetail::default(),
+    });
+    session.emit_activity(RuntimeActivity::PlanUpdated {
+        steps: vec![PlanStepStatus::Completed, PlanStepStatus::Pending],
+    });
+    session.complete_turn("done");
+
+    let all = fixture.api.agent_output(id, None).unwrap();
+    assert_eq!(
+        outline(&all),
+        [
+            "message",
+            // The fake session echoes what it was sent.
+            "echo: fix the tests",
+            "looking",
+            "tool",
+            "tool_end",
+            "running it",
+            "tool",
+            "plan",
+            "turn"
+        ]
+    );
+    let message = entry(&all.lines[0].text);
+    assert_eq!(message["from"], serde_json::json!({"type": "user"}));
+    assert_eq!(message["text"], "fix the tests");
+    assert!(message["at"].as_str().unwrap().ends_with('Z'));
+    assert!(all.lines.iter().all(|line| line.at.is_some()));
+    let read = entry(&all.lines[3].text);
+    assert_eq!(read["tool"], "read");
+    assert_eq!(read["name"], "Read");
+    assert_eq!(read["target"], "src/lib.rs");
+    let finished = entry(&all.lines[4].text);
+    assert_eq!(
+        (finished["call_id"].as_str(), finished["ok"].as_bool()),
+        (Some("r1"), Some(true))
+    );
+    assert_eq!(finished["output"], "fn main() {}");
+    let command = entry(&all.lines[6].text);
+    assert_eq!(command["tool"], "execute");
+    assert!(!all.lines[6].text.contains(secret), "{}", all.lines[6].text);
+    assert!(command["target"].as_str().unwrap().contains("[REDACTED]"));
+    let turn = entry(&all.lines[8].text);
+    assert_eq!(
+        (turn["outcome"].as_str(), turn["message"].as_str()),
+        (Some("completed"), Some("done"))
+    );
+    // QA-002: the entries were kept for the next run, in their order and
+    // redacted like the buffer's.
+    let kept = fixture.transcripts.kept(id).unwrap();
+    assert_eq!(kept.len(), all.lines.len());
+    assert_eq!(kept[6].0, OutputStream::Event);
+    assert_eq!(kept[6].1, all.lines[6].text);
+}
+
+/// A failed turn says why, and an interrupt is a cause of its own.
+#[test]
+fn a_failed_turn_is_a_feed_entry_with_its_cause() {
+    let fixture = Fixture::new();
+    let project = fixture.api.create_project("Cortex", &fixture.root).unwrap();
+    fixture
+        .runtimes
+        .fake(TURN_RUNTIME)
+        .set_turns(FakeTurns::Hold);
+    let agent = fixture
+        .api
+        .create_agent(CreateAgentRequest {
+            display_name: "Coder".to_owned(),
+            project_id: project.project_id().clone(),
+            runtime_id: TURN_RUNTIME.to_owned(),
+            config: BTreeMap::new(),
+            interaction: InteractionMode::Structured,
+            role: Default::default(),
+        })
+        .unwrap();
+    let id = agent.agent_id();
+    fixture.api.start_agent(id).unwrap();
+    fixture.api.send_to_agent(id, "work").unwrap();
+
+    fixture.api.interrupt_agent(id).unwrap();
+
+    let lines = fixture.api.agent_output(id, None).unwrap().lines;
+    let turn = entry(&lines.last().unwrap().text);
+    assert_eq!(turn["kind"], "turn");
+    assert_eq!(turn["outcome"], "failed");
+    assert_eq!(turn["cause"], "interrupted");
+    assert!(turn["message"].is_string());
+}
+
+/// An input that no turn took (the Agent was not ready) is no message.
+#[test]
+fn an_input_that_was_refused_is_not_in_the_feed() {
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+
+    fixture.api.send_to_agent(id, "too early").unwrap_err();
+    fixture.api.start_agent(id).unwrap();
+    fixture.api.send_to_agent(id, "   ").unwrap_err();
+
+    assert!(fixture.api.agent_output(id, None).unwrap().lines.is_empty());
+}
+
+/// A late event of an old session reaches neither the buffer nor the
+/// transcript, feed entries included.
+#[test]
+fn a_feed_entry_of_an_earlier_session_is_dropped() {
+    use cortex_domain::work::RuntimeActivity;
+
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+    fixture.api.start_agent(id).unwrap();
+    fixture.api.stop_agent(id).unwrap();
+    fixture.api.start_agent(id).unwrap();
+    let old = runtime(&fixture).sessions()[0].clone();
+
+    old.emit_activity(RuntimeActivity::PermissionDenied { call_id: None });
+
+    assert!(fixture.api.agent_output(id, None).unwrap().lines.is_empty());
+    assert_eq!(fixture.transcripts.kept(id), None);
 }
 
 #[test]
@@ -1013,6 +1217,31 @@ fn the_turn_ends_a_runtime_reports_are_published_and_the_agent_stays_ready() {
         fixture.api.get_agent(id).unwrap().state(),
         AgentState::Ready
     );
+}
+
+#[test]
+fn what_a_turn_used_is_added_to_the_usage_of_its_runtime() {
+    let fixture = Fixture::new();
+    let agent = fixture.agent_on(TURN_RUNTIME);
+    fixture.api.start_agent(agent.agent_id()).unwrap();
+    let used = cortex_domain::runtime::TurnUsage {
+        input_tokens: 120,
+        output_tokens: 7,
+        cost_usd: Some(0.002),
+    };
+
+    latest_session(&fixture, TURN_RUNTIME).emit_usage(used.clone());
+    latest_session(&fixture, TURN_RUNTIME).emit_usage(used);
+
+    let sum = fixture
+        .usage
+        .agents_usage(TURN_RUNTIME)
+        .expect("the turns were counted");
+    assert_eq!(
+        (sum.turns, sum.input_tokens, sum.output_tokens, sum.cost_usd),
+        (2, 240, 14, Some(0.004))
+    );
+    assert_eq!(fixture.usage.agents_usage(RUNTIME), None);
 }
 
 #[test]
@@ -1399,4 +1628,171 @@ fn the_shutdown_ends_a_paused_agent_with_the_others() {
         "no process outlives the Core"
     );
     assert_eq!(state(&fixture, &agent), AgentState::Stopped);
+}
+
+/// An instruction dictated in the direct chat keeps its clip in the feed
+/// (WIT-48); the runtime gets the text only, and a forged clip is refused.
+#[test]
+fn a_dictated_input_keeps_its_voice_clip_in_the_feed_only() {
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+    fixture.api.start_agent(id).unwrap();
+    let clip = cortex_domain::voice::VoiceClip {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        duration_ms: 3_000,
+    };
+
+    fixture
+        .api
+        .send_to_agent_with_references(id, "run the tests", Vec::new(), Some(clip.clone()))
+        .unwrap();
+
+    let lines = fixture.api.agent_output(id, None).unwrap().lines;
+    let message = entry(&lines[0].text);
+    assert_eq!(message["kind"], "message");
+    assert_eq!(message["text"], "run the tests");
+    assert_eq!(message["voice"]["id"], clip.id);
+    assert_eq!(message["voice"]["duration_ms"], 3_000);
+    let forged = cortex_domain::voice::VoiceClip {
+        id: "nope".to_owned(),
+        duration_ms: 3_000,
+    };
+    let refused = fixture
+        .api
+        .send_to_agent_with_references(id, "again", Vec::new(), Some(forged))
+        .unwrap_err();
+    assert_eq!(refused.code(), "voice.invalid_clip");
+}
+
+#[test]
+fn an_adapter_that_panics_while_starting_fails_the_start_and_frees_its_session() {
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+    runtime(&fixture).set_start(FakeStart::PanicDuringStartup);
+
+    let error = fixture.api.start_agent(id).unwrap_err();
+
+    assert_eq!(error.code(), "runtime.adapter_panicked");
+    let failed = fixture.api.get_agent(id).unwrap();
+    assert_eq!(failed.state(), AgentState::Failed);
+    assert_eq!(
+        failed.last_failure().unwrap().code(),
+        "runtime.adapter_panicked"
+    );
+    assert_eq!(runtime(&fixture).sessions()[0].aborts(), 1);
+    assert_eq!(runtime(&fixture).running(), 0, "no process is left behind");
+    assert_eq!(fixture.slots.in_use(), 0, "the slot went with the session");
+    runtime(&fixture).set_start(FakeStart::Ready);
+    assert_eq!(
+        fixture.api.start_agent(id).unwrap().state(),
+        AgentState::Ready
+    );
+}
+
+#[test]
+fn an_adapter_that_panics_while_stopping_leaves_the_agent_crashed_and_its_session_freed() {
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+    fixture.api.start_agent(id).unwrap();
+    runtime(&fixture).sessions()[0].panic_on_stop(true);
+
+    let error = fixture.api.stop_agent(id).unwrap_err();
+
+    assert_eq!(error.code(), "runtime.adapter_panicked");
+    assert_eq!(state(&fixture, &agent), AgentState::Crashed);
+    assert_eq!(fixture.slots.in_use(), 0);
+    assert_eq!(
+        fixture.api.stop_agent(id).unwrap().state(),
+        AgentState::Crashed,
+        "stopping again is harmless"
+    );
+    assert_eq!(
+        fixture.api.start_agent(id).unwrap().state(),
+        AgentState::Ready
+    );
+}
+
+/// Starts `agent` on a handshake that never comes, on a thread of `scope`, and
+/// returns once the Core waits for it.
+fn start_that_hangs<'scope, 'env>(
+    scope: &'scope thread::Scope<'scope, 'env>,
+    fixture: &'env Fixture,
+    agent: &'env Agent,
+) -> (
+    thread::ScopedJoinHandle<'scope, Result<Agent, CortexError>>,
+    Arc<FakeRuntimeSession>,
+) {
+    runtime(fixture).set_start(FakeStart::Hang);
+    let start = scope.spawn(move || fixture.api.start_agent(agent.agent_id()));
+    loop {
+        if let Some(session) = runtime(fixture).sessions().first()
+            && session.is_awaiting_ready()
+        {
+            return (start, Arc::clone(session));
+        }
+        thread::yield_now();
+    }
+}
+
+#[test]
+fn a_stop_whose_session_does_not_end_in_time_fails_instead_of_waiting_for_ever() {
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+    fixture.api.set_stop_wait(Duration::from_millis(200));
+
+    thread::scope(|scope| {
+        let (start, session) = start_that_hangs(scope, &fixture, &agent);
+        session.fail_stops(true);
+
+        let error = fixture.api.stop_agent(id).unwrap_err();
+
+        assert_eq!(error.code(), "runtime.stop_timed_out");
+        let crashed = fixture.api.get_agent(id).unwrap();
+        assert_eq!(crashed.state(), AgentState::Crashed);
+        assert_eq!(
+            crashed.last_failure().unwrap().code(),
+            "runtime.stop_timed_out"
+        );
+        assert_eq!(fixture.slots.in_use(), 1, "its start still owns it");
+        assert_eq!(
+            fixture.api.start_agent(id).unwrap_err().code(),
+            "agent.state_conflict",
+            "no second session while the first is open"
+        );
+        // The start gives up, and the session goes with it.
+        session.exit_by_itself(1);
+        start.join().unwrap().unwrap_err();
+    });
+    assert_eq!(fixture.slots.in_use(), 0);
+    assert_eq!(state(&fixture, &agent), AgentState::Crashed);
+    runtime(&fixture).set_start(FakeStart::Ready);
+    fixture.api.start_agent(id).unwrap();
+}
+
+#[test]
+fn a_stop_during_a_start_whose_process_cannot_be_ended_never_reports_stopped() {
+    let (fixture, agent) = fixture_with_agent();
+    let id = agent.agent_id();
+
+    thread::scope(|scope| {
+        let (start, session) = start_that_hangs(scope, &fixture, &agent);
+        session.fail_stops(true);
+        let stop = scope.spawn(|| fixture.api.stop_agent(id));
+        while session.aborts() == 0 {
+            thread::yield_now();
+        }
+
+        // The handshake gives up while the process cannot be ended.
+        session.exit_by_itself(1);
+
+        assert_eq!(stop.join().unwrap().unwrap().state(), AgentState::Crashed);
+        start.join().unwrap().unwrap_err();
+    });
+    let crashed = fixture.api.get_agent(id).unwrap();
+    assert_eq!(crashed.state(), AgentState::Crashed);
+    assert_eq!(
+        crashed.last_failure().unwrap().code(),
+        "process.kill_failed"
+    );
+    assert_eq!(fixture.slots.in_use(), 0);
 }

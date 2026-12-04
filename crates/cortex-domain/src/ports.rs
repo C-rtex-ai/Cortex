@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::Agent;
+use crate::collaboration::CollaborationLog;
 use crate::conversation::Conversation;
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
@@ -18,11 +19,12 @@ use crate::process::{
     EnvVar, OrphanReconciliation, OutputStream, ProcessExit, ProcessSnapshot, ProcessSpec,
 };
 use crate::project::Project;
+use crate::project_context::{InstructionDecision, InstructionFile, ProjectScan, RootAccess};
 use crate::proposal::ProposalLog;
 use crate::runtime::AgentRuntime;
 use crate::secret::Secret;
 use crate::settings::CoreSettings;
-use crate::skill::{SkillApproval, SkillCatalog};
+use crate::skill::{SkillApproval, SkillCatalog, SkillRef};
 use crate::task::Objective;
 use crate::terminal::TerminalSize;
 use crate::time::Timestamp;
@@ -312,6 +314,82 @@ pub trait ProjectRepository: Send + Sync {
     ) -> Result<Option<Project>, CortexError>;
 
     fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Project>, CortexError>;
+
+    /// Forgets the Project; `false` when it was not stored. The folder on
+    /// disk is never touched.
+    fn remove(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<bool, CortexError>;
+}
+
+/// Looks at a Project's folder, read-only and inside the limits of
+/// `project_context` (session 04, ADR 0039): the repository Git reports, the
+/// stack its manifests name and the instruction files it holds. It follows no
+/// link, enters no excluded folder and runs no script of the project.
+pub trait ProjectScannerPort: Send + Sync {
+    /// Whether the folder can be listed, for the person who picks it.
+    fn access(&self, root: &Path, correlation_id: &CorrelationId) -> RootAccess;
+
+    /// Never fails: what cannot be read is said in the scan.
+    fn scan(&self, project: &Project, correlation_id: &CorrelationId) -> ProjectScan;
+
+    /// The instruction files only, as `scan` finds them: what a session start
+    /// checks against the user's decisions. It reads no manifest and runs no
+    /// Git.
+    fn instructions(
+        &self,
+        project: &Project,
+        correlation_id: &CorrelationId,
+    ) -> Vec<InstructionFile>;
+
+    /// The files of the project a person can point at in a message, relative
+    /// and `/`-separated, in name order: a bounded walk that enters no folder
+    /// a scan skips and follows no link. Never fails: what cannot be read is
+    /// left out.
+    fn files(&self, project: &Project, correlation_id: &CorrelationId) -> Vec<String>;
+
+    /// Where `relative` is when it names a file that resolves, once canonical,
+    /// under the project's canonical root; `None` otherwise.
+    fn file(
+        &self,
+        project: &Project,
+        relative: &str,
+        correlation_id: &CorrelationId,
+    ) -> Option<PathBuf>;
+}
+
+/// Durable store of what Cortex keeps per Project besides the Project: the
+/// decisions about its instruction files. One Project never sees another's.
+pub trait ProjectContextRepository: Send + Sync {
+    /// Where the copy of the text a user approved for `project_id` is kept
+    /// (one file per `fingerprint`), in a folder of Cortex's own: what an
+    /// Agent is handed to read, so the approval binds the bytes it reads.
+    /// Never a path of the project.
+    fn snapshot_path(&self, project_id: &ProjectId, fingerprint: &str) -> PathBuf;
+
+    /// The decisions of `project_id`; none when nothing was decided.
+    fn decisions(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Vec<InstructionDecision>, CortexError>;
+
+    /// Stores `decision`, replacing the one for the same path.
+    fn decide(
+        &self,
+        project_id: &ProjectId,
+        decision: &InstructionDecision,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
+
+    /// Forgets everything kept for `project_id`.
+    fn forget(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
 }
 
 /// Persistence of Objectives with their Tasks (TODO 8.9), one aggregate per
@@ -365,6 +443,47 @@ pub trait ProposalRepository: Send + Sync {
     fn save(&self, log: &ProposalLog, correlation_id: &CorrelationId) -> Result<(), CortexError>;
 }
 
+/// Persistence of the collaboration (WIT-22, ADR 0037): which projects
+/// collaborate and the delegations between their Agents, read and replaced
+/// whole. Only the collaboration use cases write, one change at a time.
+pub trait CollaborationRepository: Send + Sync {
+    /// The stored log; an empty one when nothing was stored yet.
+    fn load(&self, correlation_id: &CorrelationId) -> Result<CollaborationLog, CortexError>;
+    fn save(
+        &self,
+        log: &CollaborationLog,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError>;
+}
+
+/// The skill of collaboration as it sits on disk for the Agents to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledSkill {
+    pub skill: SkillRef,
+    /// SHA-256, in hex, of the file: the digest the text Cortex ships has.
+    pub digest: String,
+    /// The file was missing or differed from the text Cortex ships, and was
+    /// written again.
+    pub repaired: bool,
+}
+
+/// What collaboration needs outside the Core: the skill on disk and the
+/// `cortex` command on a session's `PATH` (WIT-22, ADR 0037).
+pub trait CollaborationAssets: Send + Sync {
+    /// Makes sure the skill's file is on disk byte for byte as Cortex ships
+    /// it, writing it when it is missing or changed, and says where it is.
+    fn install_skill(&self, correlation_id: &CorrelationId) -> Result<InstalledSkill, CortexError>;
+
+    /// The `PATH` variable that puts the folder of the `cortex` command first
+    /// for a session; `collaboration.cli_missing` when the command is not
+    /// next to the app.
+    fn cli_path(&self, correlation_id: &CorrelationId) -> Result<EnvVar, CortexError>;
+
+    /// The folder the skill's file sits in: the one folder besides its
+    /// project an Agent's turn may read.
+    fn skill_folder(&self) -> PathBuf;
+}
+
 /// Where a planner's answers come from, as far as it can tell (ADR 0031):
 /// the runtime and the model that wrote them. A field it does not know is
 /// `None`.
@@ -384,6 +503,20 @@ pub trait PlannerPort: Send + Sync {
     fn propose(
         &self,
         goal: &str,
+        project: &Project,
+        correlation_id: &CorrelationId,
+    ) -> Result<String, CortexError> {
+        self.propose_in_context(goal, "", project, correlation_id)
+    }
+
+    /// `propose` with `context`, the rendered
+    /// [`crate::planning::ContextPackage`] Cortex gathered first (ADR 0055);
+    /// empty when there is none. The context is data for the planner, never
+    /// part of its instruction.
+    fn propose_in_context(
+        &self,
+        goal: &str,
+        context: &str,
         project: &Project,
         correlation_id: &CorrelationId,
     ) -> Result<String, CortexError>;

@@ -1,8 +1,9 @@
 //! The short-lived commands of runtime setup (ADR 0015): a CLI's version and
 //! sign-in checks, and the official installers of the CLIs.
 //!
-//! Every command is launched directly, never through `cmd.exe`, with no input
-//! and no window, in a Job Object of its own: a timeout, a cancel or the end
+//! Every command is launched directly, never through `cmd.exe`, with no window
+//! and no input (but the lines of its `stdin`, if it has any), in a Job Object
+//! of its own: a timeout, a cancel or the end
 //! of Cortex ends its whole tree. Arguments are fixed by the adapters and
 //! this module; nothing a person types reaches a command line. The output is
 //! kept bounded and is never logged here: a sign-in check may name the
@@ -10,7 +11,7 @@
 
 use std::env;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -35,12 +36,13 @@ const POLL: Duration = Duration::from_millis(100);
 /// a leftover process holding the pipes is then ended with the tree.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// The end of each stream that is kept.
-const MAX_STREAM_BYTES: usize = 64 * 1024;
+/// Sized for `codex debug models`, which prints its whole catalog (~260 KB) as one line.
+const MAX_STREAM_BYTES: usize = 512 * 1024;
 /// Characters of a line handed to the caller.
 const MAX_LINE_CHARS: usize = 400;
 /// Bytes kept of one line while it is read; the rest of a longer one is
 /// dropped, so output without line ends cannot grow without bound.
-const MAX_LINE_BYTES: usize = 8 * 1024;
+const MAX_LINE_BYTES: usize = 512 * 1024;
 
 /// Starts a detached thread named `name` that runs `work`.
 type StartThread = fn(&str, Box<dyn FnOnce() + Send>) -> io::Result<()>;
@@ -91,11 +93,27 @@ impl CommandPort for SystemCommands {
             .args(&spec.args)
             .envs(spec.environment.iter().map(|(name, value)| (name, value)))
             .current_dir(env::temp_dir())
-            .stdin(Stdio::null())
+            .stdin(if spec.stdin.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut tree = Tree::launch(&mut command)
             .map_err(|error| launch_failed(spec, error, correlation_id))?;
+        // Kept open until the command ends (see `CommandSpec::stdin`). A
+        // command that already left cannot take its input: its own output
+        // says why, so a failed write is not an error of its own.
+        let mut input = tree.child.stdin.take();
+        if let Some(pipe) = input.as_mut() {
+            for line in &spec.stdin {
+                if writeln!(pipe, "{line}").is_err() {
+                    break;
+                }
+            }
+            let _ = pipe.flush();
+        }
 
         let (sender, receiver) = mpsc::channel();
         let start = self.start_thread;
@@ -295,6 +313,7 @@ impl CommandPort for SystemCommands {
             args,
             environment,
             timeout,
+            stdin: Vec::new(),
         })
     }
 }
@@ -702,6 +721,7 @@ mod tests {
             args: strings(&["/d", "/c", script]),
             environment: vec![("CORTEX_SETUP_TEST".to_owned(), "set".to_owned())],
             timeout,
+            stdin: Vec::new(),
         }
     }
 
@@ -754,6 +774,65 @@ mod tests {
         assert_eq!(outcome.stderr.trim(), "two");
         lines.sort();
         assert_eq!(lines, ["one", "set", "two"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_stdin_lines_reach_the_command_and_its_input_stays_open() {
+        // The script reads one line, says so, then waits for a second: with
+        // its input closed it would read the end of it and go on at once.
+        let cancel = AtomicBool::new(false);
+        let spec = CommandSpec {
+            executable: windows_powershell().unwrap(),
+            args: strings(&[
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$a = [Console]::In.ReadLine(); Write-Output \"got:$a\"; \
+                 $b = [Console]::In.ReadLine(); Write-Output \"next:$b\"",
+            ]),
+            environment: Vec::new(),
+            timeout: Duration::from_secs(60),
+            stdin: vec!["hello".to_owned()],
+        };
+        let mut lines = Vec::new();
+
+        let outcome = commands(FixedLocator::default())
+            .run(
+                &spec,
+                &mut |line| {
+                    lines.push(line.to_owned());
+                    cancel.store(true, Ordering::SeqCst);
+                },
+                &cancel,
+                &cid(),
+            )
+            .unwrap();
+
+        assert_eq!(lines, ["got:hello"]);
+        assert!(outcome.cancelled, "only the cancel ended it: {outcome:?}");
+        assert!(!outcome.stdout.contains("next:"), "{outcome:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_line_longer_than_a_display_line_is_kept_whole_in_the_outcome() {
+        // `on_line` gets the clipped line; the outcome keeps the whole one (a caller parses it there).
+        let long = "x".repeat(MAX_LINE_CHARS * 2);
+        let mut lines = Vec::new();
+
+        let outcome = commands(FixedLocator::default())
+            .run(
+                &cmd(&format!("echo {long}"), Duration::from_secs(60)),
+                &mut |line| lines.push(line.to_owned()),
+                &AtomicBool::new(false),
+                &cid(),
+            )
+            .unwrap();
+
+        assert_eq!(lines, [clip(&long)]);
+        assert!(outcome.stdout.lines().any(|line| line == long));
     }
 
     #[cfg(windows)]
@@ -835,6 +914,7 @@ mod tests {
                     ]),
                     environment: vec![("CORTEX_SETUP_TEST".to_owned(), "probe".to_owned())],
                     timeout: Duration::from_secs(60),
+                    stdin: Vec::new(),
                 },
                 &mut |_| {},
                 &AtomicBool::new(false),

@@ -1,13 +1,14 @@
 # apps/desktop/ui/src/test/tasks.test.tsx
 
-- openTasks · function · L16-L21 — async function openTasks(core: FakeCore)
-- orchestrator · function · L23-L23 — orchestrator = ()
-- field · function · L24-L24 — field = ()
-- log · function · L25-L25 — log = ()
-- row · function · L28-L34 — function row(text: string): HTMLElement
-- seed · function · L36-L92 — function seed()
-- newConversation · function · L426-L426 — newConversation = ()
-- routed · function · L644-L696 — function routed()
-- routingRows · function · L698-L701 — routingRows = ()
-- blocked · function · L824-L830 — function blocked(code: string, message: string)
-- failed · function · L860-L879 — function failed()
+- renderChats · function · L17-L21 — async function renderChats(core: FakeCore)
+- openTasks · function · L23-L28 — async function openTasks(core: FakeCore)
+- orchestrator · function · L30-L30 — orchestrator = ()
+- tasksStrip · function · L31-L31 — tasksStrip = ()
+- row · function · L34-L40 — function row(text: string): HTMLElement
+- seed · function · L42-L98 — function seed()
+- openDialog · function · L285-L293 — async function openDialog(core: FakeCore, selectAgent?: string)
+- create · function · L294-L294 — create = (dialog: ReturnType<typeof within>)
+- routed · function · L551-L603 — function routed()
+- routingRows · function · L605-L608 — routingRows = ()
+- blocked · function · L731-L737 — function blocked(code: string, message: string)
+- failed · function · L772-L791 — function failed()

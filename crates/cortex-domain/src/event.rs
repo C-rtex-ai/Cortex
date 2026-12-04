@@ -135,6 +135,14 @@ pub mod event_types {
     /// `agent.completed` (Plan §18.2).
     pub const SESSION_TURN_COMPLETED: &str = "session.turn_completed";
     pub const SESSION_TURN_FAILED: &str = "session.turn_failed";
+    /// A failed turn, classified (WIT-58, ADR 0057): its `error_kind`, the
+    /// HTTP status and provider code when the runtime's text names them, the
+    /// model and Task when known, and what the Core does next (`recovery`:
+    /// `retry`, `switch_model`, `other_runtime` or `none`).
+    pub const AGENT_ERROR_REPORTED: &str = "agent.error_reported";
+    /// A project's code graph changed state (WIT-58, ADR 0057): queued,
+    /// running, ready, failed or the tool missing, with its counts.
+    pub const GRAPH_STATUS_CHANGED: &str = "graph.status_changed";
     pub const PROCESS_STARTED: &str = "process.started";
     pub const PROCESS_EXITED: &str = "process.exited";
     pub const PROCESS_CRASHED: &str = "process.crashed";
@@ -163,6 +171,9 @@ pub mod event_types {
     pub const MESSAGE_ACKED: &str = "message.acked";
     /// A message reached its TTL before its recipient acknowledged it.
     pub const MESSAGE_EXPIRED: &str = "message.expired";
+    /// The main group (WIT-47) stored a post: sequence and author, never the
+    /// text; a window reads the posts after its cursor.
+    pub const GROUP_POSTED: &str = "group.posted";
     /// A plan proposal (ADR 0031) changed: its revision exists, was replaced
     /// by an edit, was approved into an Objective or was rejected. Facts
     /// carry ids and the actor, never the plan's text.
@@ -170,6 +181,19 @@ pub mod event_types {
     pub const PROPOSAL_EDITED: &str = "proposal.edited";
     pub const PROPOSAL_APPROVED: &str = "proposal.approved";
     pub const PROPOSAL_REJECTED: &str = "proposal.rejected";
+    /// A person turned the collaboration of a project on or off (WIT-22, ADR
+    /// 0037); the payload names the project and the new state.
+    pub const COLLABORATION_CHANGED: &str = "collaboration.changed";
+    /// An Agent asked another to do a Task (`delegation.created`), and the
+    /// outcome reached the requester's inbox (`delegation.finished`). Facts
+    /// carry ids and the outcome's state, never the instruction nor the result.
+    pub const DELEGATION_CREATED: &str = "delegation.created";
+    pub const DELEGATION_FINISHED: &str = "delegation.finished";
+    /// Cortex started a turn on an idle Agent to tell it of its inbox
+    /// (`collaboration.woke`), or held that back and said why
+    /// (`collaboration.wake_held`).
+    pub const COLLABORATION_WOKE: &str = "collaboration.woke";
+    pub const COLLABORATION_WAKE_HELD: &str = "collaboration.wake_held";
 }
 
 /// Events an owner committed and has not delivered yet (Plan §18.5). The owner

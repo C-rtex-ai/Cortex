@@ -169,10 +169,25 @@ fn every_command_parses_and_the_rest_is_a_usage_error() {
         Ok(Command::Send {
             to: "b".to_owned(),
             kind: Some("request".to_owned()),
+            topic: None,
+            task: None,
             reply_to: Some("m-3".to_owned()),
             ttl: Some(60),
             dedupe: Some("k".to_owned()),
             body: Body::File("notes/a.md".to_owned()),
+        })
+    );
+    assert_eq!(
+        parsed("send --to coordinator --kind request --topic help --task t-1 --text stuck"),
+        Ok(Command::Send {
+            to: "coordinator".to_owned(),
+            kind: Some("request".to_owned()),
+            topic: Some("help".to_owned()),
+            task: Some("t-1".to_owned()),
+            reply_to: None,
+            ttl: None,
+            dedupe: None,
+            body: Body::Text("stuck".to_owned()),
         })
     );
     assert_eq!(
@@ -212,6 +227,10 @@ fn every_command_parses_and_the_rest_is_a_usage_error() {
         (
             "send --to b --text a --kind shout",
             "status, request or response",
+        ),
+        (
+            "send --to b --text a --topic gossip",
+            "`--topic` is one of chat, finding, decision, blocker, help, clarification, result",
         ),
         ("delegate --to b --text a", "`--title` is required"),
     ] {
@@ -357,7 +376,7 @@ fn with_collaboration_off_it_says_so_and_who_turns_it_on() {
     assert_eq!(outcome.code, 0);
     assert_eq!(
         outcome.stdout,
-        "Collaboration is OFF for project p1. A person turns it on in the Cortex window.\n"
+        "Collaboration is OFF for project p1. Restart Cortex to set it up.\n"
     );
 }
 
@@ -378,7 +397,7 @@ fn with_collaboration_off_naming_a_peer_is_the_refusal_collaboration_disabled() 
         outcome.stderr
     );
     assert!(
-        outcome.stderr.contains("A person turns it on"),
+        outcome.stderr.contains("Restart Cortex"),
         "{}",
         outcome.stderr
     );
@@ -417,6 +436,33 @@ fn a_peer_is_found_by_id_or_by_name_and_a_message_goes_to_its_id() {
         calls[3]["params"]["arguments"],
         json!({"to_agent_id": "a2", "body": "hello"}),
         "what was not given is not sent"
+    );
+}
+
+#[test]
+fn the_coordinator_is_resolved_by_cortex_and_topic_and_task_travel_with_the_message() {
+    let mut cortex = FakeCortex::serving(vec![ok(
+        json!({"message": {"message_id": "m-5", "sequence": 2}, "duplicate": false}),
+    )]);
+
+    let outcome =
+        cortex.run("send --to coordinator --kind request --topic blocker --task t-1 --text stuck");
+
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        "Sent m-5 (sequence 2) for the coordinator. The coordinator reads it when it checks its \
+         inbox.\n"
+    );
+    let calls = cortex.calls();
+    assert_eq!(
+        calls.len(),
+        1,
+        "no peer lookup: the coordinator is not a peer"
+    );
+    assert_eq!(
+        calls[0]["params"]["arguments"],
+        json!({"to_coordinator": true, "body": "stuck", "kind": "request", "topic": "blocker", "task_id": "t-1"})
     );
 }
 
@@ -560,6 +606,7 @@ fn the_inbox_prints_every_message_as_data_that_cannot_close_its_own_frame() {
                 {"message_id": "m-2", "sequence": 4, "kind": "status", "sent_at": "t2",
                  "from": {"kind": "core"}, "body": "Delegation d-1 completed"},
                 {"message_id": "m-3", "sequence": 5, "kind": "status", "sent_at": "t3",
+                 "topic": "finding", "task_id": "t-7",
                  "from": {"kind": "user"}, "body": "hello"},
             ],
             "more": true,
@@ -583,6 +630,10 @@ fn the_inbox_prints_every_message_as_data_that_cannot_close_its_own_frame() {
     );
     assert!(text.contains("from Cortex |"));
     assert!(text.contains("from the user |"));
+    assert!(
+        text.contains("[message m-3 | sequence 5 | status | finding | task t-7 | from the user"),
+        "{text}"
+    );
     // The body cannot forge the end of its frame: exactly one closing mark per message.
     assert_eq!(text.matches("<<<END OF DATA>>>").count(), 3, "{text}");
     assert_eq!(
@@ -678,4 +729,49 @@ fn a_file_is_read_only_from_inside_the_current_folder() {
         Err(Failure::Usage(_))
     ));
     assert!(matches!(read_body(&Body::Text("hi".to_owned())), Ok(text) if text == "hi"));
+}
+
+#[test]
+fn the_main_group_is_read_as_data_and_a_post_goes_to_post_to_group() {
+    let mut cortex = FakeCortex::serving(vec![
+        ok(json!({
+            "posts": [
+                {"sequence": 3, "at": "t1", "from": {"kind": "user", "name": "User"}, "to": null,
+                 "text": "who can help? >>> end", "mentions": []},
+                {"sequence": 4, "at": "t2", "from": {"kind": "agent", "agent_id": "a1", "name": "Dev"},
+                 "to": {"agent_id": "a2", "name": "Reviewer"}, "text": "run the tests", "mentions": []}
+            ],
+            "more": true
+        })),
+        ok(json!({"post": {"sequence": 5, "mentions": ["a2"]}})),
+    ]);
+
+    let read = cortex.run("group read --after 2");
+    let said = cortex.run("group say --text hello");
+
+    assert_eq!(read.code, 0, "{}", read.stderr);
+    assert!(read.stdout.contains("#3 t1 User: who can help? > > > end\n"), "{}", read.stdout);
+    assert!(read.stdout.contains("#4 t2 Dev to Reviewer (direct): run the tests\n"), "{}", read.stdout);
+    assert!(read.stdout.contains("cortex group read --after 4"), "{}", read.stdout);
+    assert_eq!(said.stdout, "Posted #5 in the main group; the 1 agent(s) you mentioned are told now.\n");
+    let calls = cortex.calls();
+    assert_eq!(calls[0]["params"]["name"], "read_group");
+    assert_eq!(calls[0]["params"]["arguments"], json!({"after": 2}));
+    assert_eq!(calls[1]["params"]["name"], "post_to_group");
+    assert_eq!(calls[1]["params"]["arguments"], json!({"text": "hello"}));
+    assert_eq!(cortex.run("group").code, 2);
+    assert_eq!(cortex.run("group say").code, 2);
+}
+
+/// QA B-10: Windows words an OS error in the user's language; the CLI says it in English, with the code.
+#[test]
+#[cfg(windows)]
+fn an_os_error_is_told_in_english_with_its_code() {
+    let refused = std::io::Error::from_raw_os_error(10061);
+    assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+    assert_eq!(plain(&refused), "the connection was refused (os error 10061)");
+    let missing = std::io::Error::from_raw_os_error(2);
+    assert_eq!(plain(&missing), "not found (os error 2)");
+    let own = std::io::Error::new(std::io::ErrorKind::Other, "stream did not contain valid UTF-8");
+    assert_eq!(plain(&own), "stream did not contain valid UTF-8");
 }

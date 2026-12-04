@@ -1,8 +1,8 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { FakeCore, makeApproval } from "./fakeCore";
-import { renderApp } from "./renderApp";
+import { FakeCore, makeAgent, makeApproval, makeAttempt, makeObjective, makeVerification } from "./fakeCore";
+import { renderApp, openPage } from "./renderApp";
 
 describe("Approvals", () => {
   it("counts the waiting requests in the sidebar as they arrive", async () => {
@@ -24,15 +24,17 @@ describe("Approvals", () => {
     const push = core.askApproval({ summary: "git push --force", risk: "high", reason: "approval.dangerous_command" });
     core.approvals.push(makeApproval({ state: "allowed", decided_by: "automatic", tool: "Read", summary: "src/a.rs", risk: "low" }));
     const { user } = await renderApp(core);
-    await user.click(screen.getByRole("button", { name: /^Approvals/ }));
+    await openPage(user, "Control");
     await screen.findByText("2 waiting");
 
     const waiting = within(screen.getByRole("region", { name: "Waiting for you" }));
     const pushRow = within(waiting.getByRole("listitem", { name: "Bash git push --force" }));
     expect(pushRow.getByText("high risk")).toBeInTheDocument();
-    expect(pushRow.getByText(/approval\.dangerous_command/)).toBeInTheDocument();
+    // Why it is risky is said in words, never as the rule's code (WIT-61: no details, no logs).
+    expect(pushRow.getByText(/Looks like a dangerous command/)).toBeInTheDocument();
+    expect(pushRow.queryByText(/approval\.dangerous_command/)).toBeNull();
     const decided = within(screen.getByRole("region", { name: "Decided" }));
-    expect(decided.getByText(/allowed by Automatic Decisions/)).toBeInTheDocument();
+    expect(decided.getByText("allowed · automatically")).toBeInTheDocument();
 
     await user.click(pushRow.getByRole("button", { name: "Deny" }));
     await user.click(within(waiting.getByRole("listitem", { name: "Bash cargo test" })).getByRole("button", { name: "Allow" }));
@@ -41,7 +43,7 @@ describe("Approvals", () => {
       [push.approval_id, false],
       [shell.approval_id, true],
     ]);
-    expect(await screen.findByText("No agent is waiting for a permission.")).toBeInTheDocument();
+    expect(await screen.findByText("All clear")).toBeInTheDocument();
     expect(decided.getAllByText(/by you/)).toHaveLength(2);
   });
 
@@ -56,7 +58,7 @@ describe("Approvals", () => {
     const notices = within(await screen.findByRole("log", { name: "Notices" }));
     expect(notices.getByText("WebFetch waits for your approval")).toBeInTheDocument();
     await user.click(notices.getByRole("button", { name: "Review" }));
-    expect(await screen.findByRole("heading", { name: "Approvals" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Control" })).toBeInTheDocument();
     expect(screen.queryByRole("log", { name: "Notices" })).toBeNull();
   });
 
@@ -89,5 +91,86 @@ describe("Approvals", () => {
 
     await screen.findByRole("img", { name: "1 pending approval request" });
     expect(screen.queryByRole("log", { name: "Notices" })).toBeNull();
+  });
+});
+
+describe("Approvals: task verification (ADR 0020, ADR 0044)", () => {
+  /** One Task held by a failed check, one held by something else, and a running one. */
+  function held() {
+    const alpha = makeAgent({ display_name: "alpha" });
+    const core = new FakeCore({ agents: [alpha] });
+    core.objectives = [
+      makeObjective(
+        [
+          {
+            title: "Fix the slug",
+            status: "BLOCKED",
+            // A command line in the Core's sentence: the plain title shows, the command waits behind Show details.
+            cause: { code: "verification.failed", message: "`npm test` exited with 1 (expected 0)" },
+            attempts: [makeAttempt(alpha.agent_id, { outcome: "FAILED", verification: makeVerification() })],
+          },
+          { title: "Other", status: "BLOCKED", cause: { code: "runtime.turn_failed", message: "The runtime said no" } },
+          { title: "Busy", status: "RUNNING" },
+        ],
+        { title: "Slug" },
+      ),
+    ];
+    return { core, task: core.objectives[0].tasks[0] };
+  }
+
+  const group = () => within(screen.getByRole("region", { name: "Task verification" }));
+
+  it("lists only the tasks the check holds, with what it found, and counts them with the permissions", async () => {
+    const { core } = held();
+    core.askApproval({ summary: "cargo test" });
+    const { user } = await renderApp(core);
+    await openPage(user, "Control");
+
+    expect(await screen.findByText("2 waiting")).toBeInTheDocument();
+    expect(await screen.findAllByRole("img", { name: "2 pending approval requests" })).toHaveLength(1);
+    const row = within(await group().findByRole("listitem", { name: "Task Fix the slug" }));
+    expect(row.getByText(/The check for this task failed\./)).toBeInTheDocument();
+    expect(row.getByText("Slug · alpha")).toBeInTheDocument();
+    expect(group().queryByText("Other")).toBeNull();
+    expect(group().queryByText("Busy")).toBeNull();
+  });
+
+  it("does nothing until a person decides, and Approve goes through the Core for the attempt shown", async () => {
+    const { core, task } = held();
+    const { user } = await renderApp(core);
+    await openPage(user, "Control");
+    const row = within(await group().findByRole("listitem", { name: "Task Fix the slug" }));
+    expect(core.callsTo("approveTask")).toEqual([]);
+    expect(core.callsTo("retryTask")).toEqual([]);
+    expect(core.callsTo("cancelTask")).toEqual([]);
+
+    await user.click(row.getByRole("button", { name: "Approve task Fix the slug" }));
+
+    expect(core.callsTo("approveTask")).toEqual([[task.task_id, task.attempts[0].execution_id]]);
+    expect(await screen.findByText("All clear")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Task verification" })).toBeNull();
+    expect(screen.queryByRole("img", { name: /pending approval/ })).toBeNull();
+  });
+
+  it("offers Retry as well, through the Core", async () => {
+    const { core, task } = held();
+    const { user } = await renderApp(core);
+    await openPage(user, "Control");
+    const row = within(await group().findByRole("listitem", { name: "Task Fix the slug" }));
+
+    await user.click(row.getByRole("button", { name: "Retry task Fix the slug" }));
+
+    expect(core.callsTo("retryTask")).toEqual([[task.task_id, task.attempts[0].execution_id]]);
+    expect(await screen.findByText("All clear")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Task verification" })).toBeNull();
+  });
+
+  it("says all is clear when nothing waits for a decision", async () => {
+    const { user } = await renderApp(new FakeCore());
+    await openPage(user, "Control");
+
+    expect(await screen.findByText("All clear")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Task verification" })).toBeNull();
+    expect(screen.queryByRole("img", { name: /pending approval/ })).toBeNull();
   });
 });

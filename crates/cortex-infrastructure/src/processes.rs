@@ -67,6 +67,9 @@ const KILLED_EXIT_CODE: u32 = 1;
 const KILL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the remains of a tree may take to vanish once ended.
 const TREE_EMPTY_TIMEOUT: Duration = Duration::from_secs(2);
+/// A teardown slower than this, after the main process ended, is logged with
+/// its timings (`process.teardown_slow`, QA B-03).
+const SLOW_TEARDOWN: Duration = Duration::from_secs(2);
 /// How often `stop` tries again to close a stdin that a writer is using.
 const STDIN_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 /// How long `close_stdin` waits for a writer that is using the pipe.
@@ -214,14 +217,29 @@ impl ProcessPort for LocalProcesses {
             .map_err(|error| unreadable_records(error, correlation_id))?;
         let mut outcome = OrphanReconciliation::default();
         let mut unresolved = Vec::new();
-        for record in records {
+        // Side by side: one after another, each survivor that took its whole
+        // wait held the start back once more (QA R-03: 8-15 s before READY).
+        let ended: Vec<io::Result<Survivor>> = thread::scope(|scope| {
+            let waits: Vec<_> = records
+                .iter()
+                .map(|record| scope.spawn(move || orphans::end_survivor(record, KILL_TIMEOUT)))
+                .collect();
+            waits
+                .into_iter()
+                .map(|wait| {
+                    wait.join()
+                        .unwrap_or_else(|_| Err(io::Error::other("ending the process panicked")))
+                })
+                .collect()
+        });
+        for (record, ended) in records.into_iter().zip(ended) {
             let report = |event: &'static str, level: LogLevel| {
                 LogRecord::new(level, MODULE, event, correlation_id)
                     .field("process_id", record.process_id.as_str())
                     .field("agent_id", record.agent_id.as_str())
                     .field("pid", record.pid)
             };
-            match orphans::end_survivor(&record, KILL_TIMEOUT) {
+            match ended {
                 Ok(Survivor::Terminated) => {
                     outcome.terminated += 1;
                     self.emit(
@@ -420,7 +438,7 @@ struct Shared {
     /// The pseudoconsole of a terminal process.
     console: Option<pty::Console>,
     tracking: Mutex<Tracking>,
-    /// Notified once `tracking.exit` is set.
+    /// Notified once `tracking.main_exited` and once `tracking.exit` is set.
     exited: Condvar,
     /// The thread that reports the exit.
     waiter: OnceLock<ThreadId>,
@@ -456,6 +474,19 @@ impl Shared {
             started_at: self.started_at,
             memory_bytes: job::working_set(self.pid),
         }
+    }
+
+    /// Waits until the main process ended (or its exit was reported); whether
+    /// it did within `timeout`.
+    fn wait_main_exit(&self, timeout: Duration) -> bool {
+        let tracking = self.tracking();
+        let (tracking, _) = self
+            .exited
+            .wait_timeout_while(tracking, timeout, |tracking| {
+                tracking.exit.is_none() && !tracking.main_exited
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        tracking.exit.is_some() || tracking.main_exited
     }
 
     fn wait_exit(&self, timeout: Duration) -> Option<ProcessExit> {
@@ -650,9 +681,21 @@ impl ProcessHandle for LocalProcess {
         process
             .force_end()
             .map_err(|error| kill_failed(process, correlation_id).with_cause(error))?;
-        process
-            .wait_exit(KILL_TIMEOUT)
-            .ok_or_else(|| kill_failed(process, correlation_id))
+        let main_ended = process.wait_main_exit(KILL_TIMEOUT);
+        let teardown = if main_ended { SLOW_TEARDOWN } else { Duration::ZERO };
+        if let Some(exit) = process.wait_exit(teardown) {
+            return Ok(exit);
+        }
+        // The main process is gone and only its console or output readers are
+        // still closing: the stop did end it, and the waiter reports the rest.
+        // Once this was a user's stop turned into a crash (QA B-03).
+        if main_ended {
+            return Ok(ProcessExit {
+                state: ProcessState::Killed,
+                exit_code: None,
+            });
+        }
+        Err(kill_failed(process, correlation_id))
     }
 }
 
@@ -752,6 +795,8 @@ impl Waiter {
             tracking.main_exited = true;
             tracking.forced
         };
+        // A forced stop waits for this, not for the whole teardown.
+        process.exited.notify_all();
         // The main process is gone: whatever it left behind is ended, so the
         // readers see the end of their pipes and no orphan remains (I-L2). A
         // terminal's console goes with it, which ends its output; closing it
@@ -759,11 +804,25 @@ impl Waiter {
         if let Err(error) = process.job.terminate(KILLED_EXIT_CODE) {
             self.warn("process.tree_end_failed", error.to_string());
         }
+        let teardown = Instant::now();
         process.close_console();
         for reader in readers {
             let _ = reader.join();
         }
-        if process.job.wait_empty(TREE_EMPTY_TIMEOUT) {
+        let readers_done = teardown.elapsed();
+        let tree_empty = process.job.wait_empty(TREE_EMPTY_TIMEOUT);
+        if teardown.elapsed() > SLOW_TEARDOWN {
+            self.warn(
+                "process.teardown_slow",
+                format!(
+                    "the console and output readers closed {} ms after the main process ended,                      the tree was {} after {} ms",
+                    readers_done.as_millis(),
+                    if tree_empty { "empty" } else { "not empty" },
+                    teardown.elapsed().as_millis()
+                ),
+            );
+        }
+        if tree_empty {
             self.manager.forget_record(process, &self.spawned_by);
         } else {
             self.warn(

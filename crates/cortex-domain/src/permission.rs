@@ -45,10 +45,20 @@ pub enum Action {
     ReassignTask,
     ListConversations,
     CreateConversation,
+    GetCollaboration,
+    SetCollaboration,
+    ListPeers,
+    DelegateTask,
+    GetDelegation,
+    /// The code graph of a project (WIT-58, ADR 0057).
+    QueryCodeGraph,
+    RefreshCodeGraph,
+    /// Browser sessions of Obscura (WIT-59, ADR 0058).
+    UseBrowser,
 }
 
 impl Action {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 42] = [
         Self::ListProjects,
         Self::ListAgents,
         Self::GetAgent,
@@ -83,6 +93,14 @@ impl Action {
         Self::ReassignTask,
         Self::ListConversations,
         Self::CreateConversation,
+        Self::GetCollaboration,
+        Self::SetCollaboration,
+        Self::ListPeers,
+        Self::DelegateTask,
+        Self::GetDelegation,
+        Self::QueryCodeGraph,
+        Self::RefreshCodeGraph,
+        Self::UseBrowser,
     ];
 
     /// The action named `name` (its `as_str`), if there is one.
@@ -126,6 +144,14 @@ impl Action {
             Self::ReassignTask => "reassign_task",
             Self::ListConversations => "list_conversations",
             Self::CreateConversation => "create_conversation",
+            Self::GetCollaboration => "get_collaboration",
+            Self::SetCollaboration => "set_collaboration",
+            Self::ListPeers => "list_peers",
+            Self::DelegateTask => "delegate_task",
+            Self::GetDelegation => "get_delegation",
+            Self::QueryCodeGraph => "query_code_graph",
+            Self::RefreshCodeGraph => "refresh_code_graph",
+            Self::UseBrowser => "use_browser",
         }
     }
 
@@ -141,7 +167,11 @@ impl Action {
             | Self::ListSkills
             | Self::ReadMessages
             | Self::ListProposals
-            | Self::ListConversations => ActionClass::Read,
+            | Self::ListConversations
+            | Self::GetCollaboration
+            | Self::ListPeers
+            | Self::GetDelegation
+            | Self::QueryCodeGraph => ActionClass::Read,
             // A new chat stores a record and reaches no runtime.
             Self::CreateConversation => ActionClass::Write,
             // Creating or reconfiguring an Agent is administrative; sending
@@ -185,6 +215,23 @@ impl Action {
             Self::PauseObjective | Self::ResumeObjective | Self::ReassignTask => {
                 ActionClass::Control
             }
+            // Collaboration (WIT-22, ADR 0037). Turning it on makes Agents
+            // reach each other and delivers a skill to them: only a person
+            // decides. Delegating stores an Objective of one Task that the
+            // dispatcher hands to a runtime, like `create_objective`, but
+            // an Agent may ask for it: the Application then checks that the
+            // project collaborates, that the peer may take the Task and that
+            // the chain of delegations stays short and acyclic.
+            Self::SetCollaboration => ActionClass::Control,
+            Self::DelegateTask => ActionClass::Write,
+            // An update of the code graph runs Graphify on the project's
+            // files and rewrites its graphify-out/ (WIT-58): Cortex starts it
+            // when work ends, and a person may ask for one.
+            Self::RefreshCodeGraph => ActionClass::Write,
+            // A browser session is a process Cortex starts that reaches the
+            // network (WIT-59): never while the Core drains, and only for
+            // the orchestrator, which reads the web for its plan.
+            Self::UseBrowser => ActionClass::Write,
         }
     }
 }
@@ -257,25 +304,29 @@ pub trait PermissionCheck: Send + Sync {
     fn check(&self, caller: CallerKind, action: Action) -> Decision;
 }
 
-/// The policy of V1.5: the user may do everything; an Agent may read and use
-/// the Message Bus (`post_message`, `ack_message`, ADR 0025), nothing else.
+/// The policy of V1.5: the user may do everything; an Agent may read, use
+/// the Message Bus (`post_message`, `ack_message`, ADR 0025) and delegate a
+/// Task to a peer (`delegate_task`, ADR 0037), nothing else.
 /// Agents are denied `send_to_agent` because a message from one Agent to
 /// another would bypass the Message Bus (S9). A hook may read and do what its
 /// typed actions need (`send_to_agent`, `create_objective`), never a control
 /// action nor `create_agent` (TODO 11.4): it grants nothing on its own. An
-/// Orchestrator (ADR 0035) may read, create and reconfigure Agents, start
-/// them and use the Message Bus: the capabilities of coordinating, and no
-/// action that stops, interrupts, feeds, plans for or removes anything.
+/// Orchestrator (ADR 0035) may read, plan work as an Objective of Tasks
+/// (ADR 0055), create and reconfigure Agents, start them and use the Message
+/// Bus: the capabilities of coordinating, and no action that stops,
+/// interrupts, feeds, spends a planner turn or decides what a person decides.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BasicPermissions;
 
 /// What an Orchestrator may do besides reading.
-const ORCHESTRATOR_ACTIONS: [Action; 5] = [
+const ORCHESTRATOR_ACTIONS: [Action; 7] = [
+    Action::CreateObjective,
     Action::CreateAgent,
     Action::UpdateAgent,
     Action::StartAgent,
     Action::PostMessage,
     Action::AckMessage,
+    Action::UseBrowser,
 ];
 
 impl PermissionCheck for BasicPermissions {
@@ -291,7 +342,10 @@ impl PermissionCheck for BasicPermissions {
             }
             (CallerKind::Orchestrator, _) => Decision::Deny,
             (CallerKind::Agent, _)
-                if matches!(action, Action::PostMessage | Action::AckMessage) =>
+                if matches!(
+                    action,
+                    Action::PostMessage | Action::AckMessage | Action::DelegateTask
+                ) =>
             {
                 Decision::Allow
             }
@@ -394,6 +448,30 @@ mod tests {
                 "create_conversation",
                 ActionClass::Write,
             ),
+            (
+                Action::GetCollaboration,
+                "get_collaboration",
+                ActionClass::Read,
+            ),
+            (
+                Action::SetCollaboration,
+                "set_collaboration",
+                ActionClass::Control,
+            ),
+            (Action::ListPeers, "list_peers", ActionClass::Read),
+            (Action::DelegateTask, "delegate_task", ActionClass::Write),
+            (Action::GetDelegation, "get_delegation", ActionClass::Read),
+            (
+                Action::QueryCodeGraph,
+                "query_code_graph",
+                ActionClass::Read,
+            ),
+            (
+                Action::RefreshCodeGraph,
+                "refresh_code_graph",
+                ActionClass::Write,
+            ),
+            (Action::UseBrowser, "use_browser", ActionClass::Write),
         ];
 
         assert_eq!(expected.len(), Action::ALL.len());
@@ -418,11 +496,17 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_may_only_read_and_use_the_message_bus() {
+    fn an_agent_may_only_read_use_the_message_bus_and_delegate() {
         for action in Action::ALL {
             let expected = match action.class() {
                 ActionClass::Read => Decision::Allow,
-                _ if matches!(action, Action::PostMessage | Action::AckMessage) => Decision::Allow,
+                _ if matches!(
+                    action,
+                    Action::PostMessage | Action::AckMessage | Action::DelegateTask
+                ) =>
+                {
+                    Decision::Allow
+                }
                 ActionClass::Write | ActionClass::Control => Decision::Deny,
             };
             assert_eq!(
@@ -445,18 +529,31 @@ mod tests {
             BasicPermissions.check(CallerKind::Agent, Action::ListAgents),
             Decision::Allow
         );
+        assert_eq!(
+            BasicPermissions.check(CallerKind::Agent, Action::SetCollaboration),
+            Decision::Deny,
+            "turning collaboration on is a person's decision"
+        );
+        assert_eq!(
+            BasicPermissions.check(CallerKind::Hook, Action::DelegateTask),
+            Decision::Deny,
+            "a hook has no peers to delegate to"
+        );
     }
 
-    /// ADR 0035: the Orchestrator's power is exactly reading, creating and
-    /// reconfiguring Agents, starting them and the Message Bus.
+    /// ADR 0035 and ADR 0055: the Orchestrator's power is exactly reading,
+    /// planning an Objective of Tasks, creating and reconfiguring Agents,
+    /// starting them and the Message Bus.
     #[test]
     fn an_orchestrator_may_read_coordinate_agents_and_use_the_message_bus_and_nothing_else() {
         let allowed_writes = [
+            Action::CreateObjective,
             Action::CreateAgent,
             Action::UpdateAgent,
             Action::StartAgent,
             Action::PostMessage,
             Action::AckMessage,
+            Action::UseBrowser,
         ];
         for action in Action::ALL {
             let expected =
@@ -478,7 +575,6 @@ mod tests {
             Action::StopAgent,
             Action::InterruptAgent,
             Action::SendToAgent,
-            Action::CreateObjective,
             Action::CancelTask,
             Action::CancelObjective,
             Action::ApproveTask,

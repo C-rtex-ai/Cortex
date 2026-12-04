@@ -1,9 +1,9 @@
 {
   "mcpServers": {
-    "graft": {
-      "command": "graft",
+    "graphify": {
+      "command": "graphify-mcp",
       "args": [
-        "mcp"
+        "graphify-out/graph.json"
       ]
     }
   }

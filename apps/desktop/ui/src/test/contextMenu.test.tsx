@@ -21,6 +21,14 @@ const gone = () => waitFor(() => expect(queryMenu()).toBeNull());
 
 afterEach(() => vi.restoreAllMocks());
 
+/** The alert that tells about `text`: the open console repeats an agent's refusal in an alert of its own. */
+const alertAbout = (text: string) =>
+  waitFor(() => {
+    const found = screen.getAllByRole("alert").find((node) => node.textContent?.includes(text));
+    expect(found).toBeDefined();
+    return found as HTMLElement;
+  });
+
 describe("the Agent context menu", () => {
   it("opens Cortex's own menu on a right click, cancels the browser's, and selects the card", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
@@ -506,8 +514,7 @@ describe("errors, loading and races", () => {
 
     await user.click(item("Start"));
 
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Could not start alpha");
+    const alert = await alertAbout("Could not start alpha");
     expect(alert).toHaveTextContent("Claude Code is not installed");
     expect(alert).toHaveTextContent("Install it, then try again.");
     expect(within(card("alpha")).getByRole("img", { name: "STOPPED" })).toBeInTheDocument();
@@ -603,16 +610,16 @@ describe("errors, loading and races", () => {
       });
       rightClick("beta");
       fireEvent.click(item("Start"));
-      expect(await screen.findByRole("alert")).toHaveTextContent("Could not start beta");
+      expect(await alertAbout("Could not start beta")).toBeInTheDocument();
 
       await act(async () => {
         vi.advanceTimersByTime(FEEDBACK_LIFETIME_MS.success + 100);
       });
       expect(screen.queryByText("Paused alpha")).toBeNull();
-      expect(screen.getByRole("alert")).toBeInTheDocument();
+      expect(await alertAbout("Could not start beta")).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole("button", { name: /Dismiss: Could not start beta/ }));
-      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Dismiss: Could not start beta/ })).toBeNull();
     } finally {
       vi.useRealTimers();
     }

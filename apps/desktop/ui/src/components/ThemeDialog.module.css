@@ -1,0 +1,195 @@
+/* The theme picker. The previews draw with the tokens of their own theme; the rest uses the window's. */
+
+.dialog {
+  width: 760px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease-out,
+    color 140ms ease-out;
+}
+
+.card:hover {
+  border-color: var(--text-disabled);
+  color: var(--text);
+}
+
+.card[aria-pressed="true"] {
+  border-color: var(--primary-hover);
+  color: var(--text);
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  font-size: 12px;
+}
+
+/* The selected theme: a small square in the accent before its name, besides the border. */
+.card[aria-pressed="true"] .name::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: var(--primary-hover);
+}
+
+/* The preview: a window in miniature, at a fixed ratio so every card has the same shape. */
+.preview {
+  display: grid;
+  grid-template-columns: 22% 1fr 26%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.sidebar,
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 5px;
+  background: var(--surface);
+}
+
+.sidebar {
+  border-right: 1px solid var(--border);
+}
+
+.panel {
+  border-left: 1px solid var(--border);
+}
+
+.brand {
+  width: 10px;
+  height: 10px;
+  margin-bottom: 4px;
+  border-radius: 50%;
+  background: var(--text);
+}
+
+.nav {
+  height: 6px;
+  border-radius: var(--radius-sm);
+  background: var(--border);
+}
+
+.navOn {
+  background: var(--selected);
+  box-shadow: inset 2px 0 0 var(--primary-hover);
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 6px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.heading {
+  width: 36%;
+  height: 6px;
+  border-radius: var(--radius-sm);
+  background: var(--text);
+}
+
+.action {
+  width: 22%;
+  height: 9px;
+  border-radius: var(--radius-sm);
+  background: var(--primary);
+}
+
+.agents {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.agent {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+}
+
+.status {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--healthy);
+}
+
+.status[data-status="busy"] {
+  background: var(--primary-hover);
+}
+
+.status[data-status="fail"] {
+  background: var(--failure);
+}
+
+.line {
+  height: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--text-secondary);
+  opacity: 0.6;
+}
+
+.short {
+  width: 60%;
+}
+
+.input {
+  margin-top: auto;
+  height: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    transition: none;
+  }
+}

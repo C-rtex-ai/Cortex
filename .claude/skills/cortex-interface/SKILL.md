@@ -133,7 +133,7 @@ Reject the design or implementation if it includes any of these without a specif
 - Decorative symbols, ASCII ornaments, random stars, sparkles, arrows, badges, or icons with no clear meaning.
 - A dashboard made from many identical cards, metric tiles, floating rectangles, or nested bordered containers.
 - Hero sections, “AI-powered” labels, chat bubbles, fake terminal decoration, or generic SaaS landing-page patterns inside the product.
-- Excessive rounded corners, pill controls, oversized shadows, or visual noise used to imply polish.
+- Excessive rounded corners (pills, radii above 12px), oversized shadows, or visual noise used to imply polish. Square controls are not the goal either: buttons, inputs, selects and text boxes use `--radius-sm` (6px), panels, cards, dialogs and chat bubbles `--radius-md` (8px), in every theme (the user asked for it on 2026-12-02).
 - Unexplained abbreviations, invented jargon, or labels that do not map to a user action or system state.
 
 When a visual element is proposed, ask: does it improve navigation, hierarchy, state recognition, or action feedback? If not, remove it.

@@ -1,0 +1,135 @@
+/* The backdrop and the drag strip are the AddAgentDialog's; the box is wider, like a tracker's new issue. */
+.dialog {
+  width: 560px;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.project {
+  max-width: 220px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11px;
+  outline: none;
+}
+
+.project:focus-visible {
+  border-color: var(--primary-hover);
+}
+
+.sep {
+  color: var(--text-disabled);
+  font-size: 11px;
+}
+
+.heading {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+/* The title and the description have no frame of their own: the dialog is the page they are written on. */
+.title,
+.description {
+  width: 100%;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  outline: none;
+}
+
+.title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.description {
+  min-height: 120px;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.title::placeholder,
+.description::placeholder {
+  color: var(--text-disabled);
+}
+
+.title:disabled,
+.description:disabled {
+  color: var(--text-secondary);
+}
+
+/* Who runs it and on which model: one row of compact choices, like the project above. */
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+/* What would keep the task waiting, each with its fix. */
+.notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.hint {
+  font-size: 11px;
+  color: var(--text-disabled);
+}

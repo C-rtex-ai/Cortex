@@ -49,6 +49,7 @@
 }
 
 .placeholder {
+  flex: 1;
   margin: 0;
   padding: 16px 14px;
   color: var(--text-disabled);
@@ -61,6 +62,19 @@
   margin: 0;
   padding: 12px 14px;
   color: var(--text-secondary);
+}
+
+/* The pointer to the terminal, once the feed has something to show above it. */
+.terminalLine {
+  flex: none;
+  margin: 0;
+  padding: 8px 14px 0;
+  color: var(--text-secondary);
+}
+
+/* The way to a new task, which the Tasks screen makes. */
+.newTask {
+  display: flex;
 }
 
 .actions {

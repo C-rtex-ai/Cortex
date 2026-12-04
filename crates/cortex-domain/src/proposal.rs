@@ -1,8 +1,9 @@
 //! Plan proposals (S14, ADR 0031; Plan F14): the DAG of Tasks a planner
 //! suggests for a goal, kept apart from the Objectives until a person
 //! approves it. The planner's text is untrusted data: a proposal is a record
-//! that no part of the Core executes, it holds no Agent, path, model,
-//! timeout, command or permission, and only [`ProposalLog::approve`], which
+//! that no part of the Core executes, it holds no Agent, model, timeout,
+//! command or permission (the files a Task is expected to change only become
+//! its lease, ADR 0055), and only [`ProposalLog::approve`], which
 //! follows a person's explicit decision, ends in an Objective. Each revision
 //! is immutable; editing or rejecting one decides it for good and leaves who,
 //! when and why in its [`Resolution`]. [`ProposalLog`] decides every change;
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CortexError, ErrorCategory};
 use crate::ids::{CorrelationId, ObjectiveId, ProjectId, ProposalId};
+use crate::planning::ContextPackage;
 use crate::task::{ObjectiveDraft, RetryPolicy, TaskDraft, TaskPriority, TaskType, has_control};
 use crate::time::Timestamp;
 use crate::workspace::WORKSPACE_ISOLATION;
@@ -67,14 +69,69 @@ impl Estimate {
     }
 }
 
+/// Most entries of each list of notes in a plan (requirements, constraints,
+/// criteria, ambiguities, decisions, risks, a Task's acceptance criteria).
+pub const MAX_NOTES: usize = 12;
+/// Longest note, in characters: one line.
+pub const MAX_PLAN_NOTE_CHARS: usize = 500;
+/// Longest strategy of a plan, in characters.
+pub const MAX_STRATEGY_CHARS: usize = 4000;
+
 /// The text of a plan before it is read: what a planner answers and a person
-/// edits. Only the fields of `create_objective` a planner may choose, and the
-/// estimate (ADR 0021, ADR 0031); a field it does not know is refused.
-#[derive(Debug, Clone, Deserialize)]
+/// edits. Only the fields of `create_objective` a planner may choose, the
+/// estimate (ADR 0021, ADR 0031) and, since ADR 0055, the specification,
+/// strategy, decisions and risks it reasoned with; a field it does not know
+/// is refused. Every field added by ADR 0055 is optional, so an answer of the
+/// older shape still reads.
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanInput {
     pub title: String,
     pub tasks: Vec<TaskInput>,
+    #[serde(default)]
+    pub spec: Option<SpecInput>,
+    #[serde(default)]
+    pub strategy: String,
+    #[serde(default)]
+    pub decisions: Vec<String>,
+    #[serde(default)]
+    pub risks: Vec<String>,
+}
+
+/// The planner's reading of the request (ADR 0055, Task Specification).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecInput {
+    #[serde(default)]
+    pub objective: String,
+    #[serde(default)]
+    pub requirements: Vec<String>,
+    #[serde(default)]
+    pub constraints: Vec<String>,
+    #[serde(default)]
+    pub done_criteria: Vec<String>,
+    pub complexity: Option<String>,
+    #[serde(default)]
+    pub ambiguities: Vec<String>,
+}
+
+/// The Task Specification a plan carries: what the planner understood
+/// before splitting the work. Declarative, like the estimate: the person who
+/// reviews reads it, the report lists the criteria, nothing routes on it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskSpec {
+    pub objective: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requirements: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub done_criteria: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complexity: Option<Estimate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ambiguities: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -92,6 +149,13 @@ pub struct TaskInput {
     #[serde(default)]
     pub requirements: Vec<String>,
     pub estimate: Option<String>,
+    /// The project files the Task is expected to change (ADR 0055): they
+    /// become its `paths`, the lease of ADR 0027, when the plan is approved.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// What must be true when the Task is done, one line each.
+    #[serde(default)]
+    pub acceptance: Vec<String>,
 }
 
 /// One Task of a proposed plan. `key` names it for `depends_on` only.
@@ -107,16 +171,29 @@ pub struct ProposedTask {
     pub depends_on: Vec<String>,
     pub requirements: Vec<String>,
     pub estimate: Option<Estimate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acceptance: Vec<String>,
 }
 
 /// The content of a proposal: a title and its Tasks, read from a
 /// [`PlanInput`] and checked by every rule of `create_objective` before a
-/// proposal may hold it.
+/// proposal may hold it, with the reasoning of ADR 0055 when the planner gave
+/// it. A plan stored before ADR 0055 reads with that reasoning empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     title: String,
     tasks: Vec<ProposedTask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spec: Option<TaskSpec>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    strategy: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    decisions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    risks: Vec<String>,
 }
 
 impl Plan {
@@ -126,6 +203,28 @@ impl Plan {
 
     pub fn tasks(&self) -> &[ProposedTask] {
         &self.tasks
+    }
+
+    pub fn spec(&self) -> Option<&TaskSpec> {
+        self.spec.as_ref()
+    }
+
+    pub fn strategy(&self) -> &str {
+        &self.strategy
+    }
+
+    pub fn decisions(&self) -> &[String] {
+        &self.decisions
+    }
+
+    pub fn risks(&self) -> &[String] {
+        &self.risks
+    }
+
+    /// Waves, parallelism, critical path and file conflicts of the plan's
+    /// Tasks (ADR 0055), computed on each read so it never drifts.
+    pub fn graph(&self) -> crate::planning::TaskGraph {
+        crate::planning::TaskGraph::of(&self.tasks)
     }
 
     /// Reads a planner's raw answer (ADR 0021, ADR 0031): one JSON object and
@@ -196,17 +295,45 @@ impl Plan {
                 description: task.description,
                 depends_on: task.depends_on,
                 requirements: task.requirements,
+                files: task.files,
+                acceptance: task.acceptance,
             });
         }
+        let spec = input
+            .spec
+            .map(|spec| {
+                Ok::<_, CortexError>(TaskSpec {
+                    complexity: spec
+                        .complexity
+                        .as_deref()
+                        .map(|raw| Estimate::parse(raw, correlation_id))
+                        .transpose()?,
+                    objective: spec.objective,
+                    requirements: spec.requirements,
+                    constraints: spec.constraints,
+                    done_criteria: spec.done_criteria,
+                    ambiguities: spec.ambiguities,
+                })
+            })
+            .transpose()?;
         Ok(Self {
             title: input.title,
             tasks,
+            spec,
+            strategy: input.strategy,
+            decisions: input.decisions,
+            risks: input.risks,
         })
     }
 
-    /// The draft `create_objective` takes: no Agent, no path, model or
-    /// timeout, the default retry policy (the behaviors apply when it is
-    /// created). The estimate stays behind.
+    /// The draft `create_objective` takes: no Agent, model or timeout, the
+    /// default retry policy (the behaviors apply when it is created). The
+    /// files a Task is expected to change become its `paths`, the lease of
+    /// ADR 0027, so two Tasks that may run at once never write the same file
+    /// together (ADR 0055); the lease only makes one wait, it grants nothing.
+    /// The Agent's own context is its description, with the Task's
+    /// acceptance criteria and files and the plan's constraints and decisions
+    /// written after it. The estimate stays behind.
     pub fn draft(&self, project_id: ProjectId) -> ObjectiveDraft {
         ObjectiveDraft {
             project_id,
@@ -217,14 +344,14 @@ impl Plan {
                 .map(|task| TaskDraft {
                     key: task.key.clone(),
                     title: task.title.clone(),
-                    description: task.description.clone(),
+                    description: self.task_context(task),
                     task_type: task.task_type,
                     priority: task.priority,
                     depends_on: task.depends_on.clone(),
                     assigned_agent_id: None,
                     requirements: task.requirements.clone(),
                     outputs: Vec::new(),
-                    paths: Vec::new(),
+                    paths: task.files.clone(),
                     timeout_secs: None,
                     model: None,
                     retry_policy: RetryPolicy::default(),
@@ -234,14 +361,99 @@ impl Plan {
         }
     }
 
+    /// What the Agent of `task` reads: its description, then only the parts
+    /// of the plan that bind it. A plan without them gives the description
+    /// unchanged, as before ADR 0055.
+    fn task_context(&self, task: &ProposedTask) -> String {
+        let mut text = task.description.clone();
+        let mut section = |heading: &str, lines: &[String]| {
+            if lines.is_empty() {
+                return;
+            }
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(heading);
+            for line in lines {
+                text.push_str("\n- ");
+                text.push_str(line);
+            }
+        };
+        section("Acceptance criteria:", &task.acceptance);
+        section(
+            "Files this task is expected to change (another task writing them waits):",
+            &task.files,
+        );
+        if let Some(spec) = &self.spec {
+            section("Constraints of the objective:", &spec.constraints);
+        }
+        section("Decisions of the plan:", &self.decisions);
+        text
+    }
+
     /// Checks the plan by every rule of `create_objective`: title, 1 to
     /// `MAX_TASKS_PER_OBJECTIVE` Tasks, unique keys, dependencies inside the
-    /// plan, no cycle, field sizes, known requirements.
+    /// plan, no cycle, field sizes, known requirements, the files as paths;
+    /// and the notes of ADR 0055: at most [`MAX_NOTES`] per list, each one
+    /// line of 1 to [`MAX_PLAN_NOTE_CHARS`] characters.
     pub fn validate(
         &self,
         project_id: &ProjectId,
         correlation_id: &CorrelationId,
     ) -> Result<(), CortexError> {
+        let refuse = |problem: String| {
+            invalid(
+                "validation.invalid_proposal",
+                format!("The plan is not valid: {problem}"),
+                correlation_id,
+            )
+        };
+        let notes = |label: &str, lines: &[String]| {
+            if lines.len() > MAX_NOTES {
+                return Err(refuse(format!(
+                    "{label} has {} entries; the most is {MAX_NOTES}",
+                    lines.len()
+                )));
+            }
+            match lines.iter().find(|line| {
+                line.trim().is_empty()
+                    || line.chars().count() > MAX_PLAN_NOTE_CHARS
+                    || has_control(line, false)
+            }) {
+                Some(_) => Err(refuse(format!(
+                    "each entry of {label} must be one line of 1 to {MAX_PLAN_NOTE_CHARS} characters"
+                ))),
+                None => Ok(()),
+            }
+        };
+        if let Some(spec) = &self.spec {
+            if spec.objective.chars().count() > MAX_STRATEGY_CHARS
+                || has_control(&spec.objective, true)
+            {
+                return Err(refuse(format!(
+                    "the objective of the spec must have at most {MAX_STRATEGY_CHARS} characters \
+                     and no control characters"
+                )));
+            }
+            notes("spec.requirements", &spec.requirements)?;
+            notes("spec.constraints", &spec.constraints)?;
+            notes("spec.done_criteria", &spec.done_criteria)?;
+            notes("spec.ambiguities", &spec.ambiguities)?;
+        }
+        if self.strategy.chars().count() > MAX_STRATEGY_CHARS || has_control(&self.strategy, true) {
+            return Err(refuse(format!(
+                "the strategy must have at most {MAX_STRATEGY_CHARS} characters and no control \
+                 characters"
+            )));
+        }
+        notes("decisions", &self.decisions)?;
+        notes("risks", &self.risks)?;
+        for task in &self.tasks {
+            notes(
+                &format!("task \"{}\" acceptance", task.key),
+                &task.acceptance,
+            )?;
+        }
         self.draft(project_id.clone()).validate(correlation_id)
     }
 }
@@ -334,6 +546,14 @@ pub struct Proposal {
     state: ProposalState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resolution: Option<Resolution>,
+    /// What Cortex gathered about the project before the planner answered
+    /// (ADR 0055); `None` for a proposal stored before it. Edits keep it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context: Option<ContextPackage>,
+    /// The Objective whose results this plan continues (ADR 0055): approving
+    /// it creates a new Objective and leaves that one as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replans: Option<ObjectiveId>,
 }
 
 impl Proposal {
@@ -381,6 +601,21 @@ impl Proposal {
         self.resolution.as_ref()
     }
 
+    pub fn context(&self) -> Option<&ContextPackage> {
+        self.context.as_ref()
+    }
+
+    pub fn replans(&self) -> Option<&ObjectiveId> {
+        self.replans.as_ref()
+    }
+
+    /// The Objective an approval created, if it was approved.
+    pub fn objective_id(&self) -> Option<&ObjectiveId> {
+        self.resolution
+            .as_ref()
+            .and_then(|resolution| resolution.objective_id.as_ref())
+    }
+
     fn decide(&mut self, state: ProposalState, resolution: Resolution) {
         self.state = state;
         self.resolution = Some(resolution);
@@ -395,6 +630,8 @@ pub struct NewProposal {
     pub goal: String,
     pub plan: Plan,
     pub source: Source,
+    pub context: Option<ContextPackage>,
+    pub replans: Option<ObjectiveId>,
 }
 
 /// Every stored proposal, oldest first. The single owner of the transitions.
@@ -473,6 +710,8 @@ impl ProposalLog {
             correlation_id: correlation_id.clone(),
             state: ProposalState::Pending,
             resolution: None,
+            context: new.context,
+            replans: new.replans,
         };
         self.proposals.push(proposal.clone());
         Ok(proposal)
@@ -553,6 +792,8 @@ impl ProposalLog {
             correlation_id: correlation_id.clone(),
             state: ProposalState::Pending,
             resolution: None,
+            context: current.context.clone(),
+            replans: current.replans.clone(),
         };
         self.decide(
             proposal_id,

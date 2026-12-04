@@ -1,26 +1,163 @@
-:root {
+/*
+ * The design tokens, one block per theme (`src/theme.ts`). Every color of the window is here: components read only
+ * these names. A block also applies to any element with its `data-theme`, so the theme picker's previews draw with the
+ * real tokens of each theme. Cortex Dark is the default, also before a theme is applied.
+ */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #000000;
+  --surface: #000000;
+  --elevated: #0F0F0F;
+  --border: #1C1C1C;
+  --text: #FFFFFF;
+  --text-secondary: #B3B3B3;
+  --text-disabled: #6E6E6E;
+  --primary: #228B22;
+  --primary-hover: #2FA02F;
+  --primary-text: #000000;
+  --selected: #0F0F0F;
+  --healthy: #2FA02F;
+  --failure: #E0675F;
+  /* Accents: status dots, chart series and read receipts. Never the only carrier of a meaning. */
+  --info: #4C9AFF;
+  --warning: #E5A93D;
+  --violet: #A78BFA;
+  --teal: #2DD4BF;
+  --rose: #F472B6;
+  /* The logo is drawn light; a light theme darkens it. */
+  --logo-filter: none;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+}
+
+/* Grey with forest green and white text. */
+[data-theme="alternative"] {
+  color-scheme: dark;
+  --bg: #252825;
+  --surface: #2E322F;
+  --elevated: #383D39;
+  --border: #454B46;
+  --text: #F2F3F2;
+  --text-secondary: #B1B7B1;
+  --text-disabled: #8A908A;
+  --primary: #315C46;
+  --primary-hover: #3D7056;
+  --primary-text: #F2F3F2;
+  --selected: #2F4A3B;
+  --healthy: #8CC9A3;
+  --failure: #F4A096;
+  --info: #7FB2F0;
+  --warning: #E8B86A;
+  --violet: #B9A5F5;
+  --teal: #6FD3C2;
+  --rose: #F2A1C8;
+  --logo-filter: none;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+}
+
+/* Warm beige with forest green: no pure white, no harsh contrast. */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #F3EEE5;
+  --surface: #E8E1D6;
+  --elevated: #FAF7F1;
+  --border: #D6CEC1;
+  --text: #242820;
+  --text-secondary: #62665D;
+  --text-disabled: #85877E;
+  --primary: #315C46;
+  --primary-hover: #244735;
+  --primary-text: #FAF7F1;
+  --selected: #D5E2D8;
+  --healthy: #2C6646;
+  --failure: #9E3B32;
+  --info: #2F6DB5;
+  --warning: #9A6512;
+  --violet: #6B4FC0;
+  --teal: #1F7A6E;
+  --rose: #B23A7A;
+  --logo-filter: invert(0.86);
+  --radius-sm: 6px;
+  --radius-md: 8px;
+}
+
+/* Classic computing: olive and phosphor tones, without turning the window into a terminal. */
+[data-theme="retro"] {
+  color-scheme: dark;
+  --bg: #171A16;
+  --surface: #20251D;
+  --elevated: #292F24;
+  --border: #3A4430;
+  --text: #D8DFC8;
+  --text-secondary: #929D83;
+  --text-disabled: #6E785F;
+  --primary: #A3B86C;
+  --primary-hover: #C0D68A;
+  --primary-text: #171A16;
+  --selected: #35432B;
+  --healthy: #A3C77E;
+  --failure: #EA9B84;
+  --info: #8FB8D8;
+  --warning: #D9B66A;
+  --violet: #B7A3D9;
+  --teal: #8CC9B8;
+  --rose: #D99AB8;
+  --logo-filter: none;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+}
+
+/* The identity of Cortex before the restyle: dark grey, quiet forest green, softly rounded surfaces. */
+[data-theme="retro-original"] {
+  color-scheme: dark;
   --bg: #0D0F0E;
   --surface: #151816;
   --elevated: #1C201D;
   --border: #2A2E2B;
   --text: #F2F3F2;
-  --text-secondary: #A5AAA6;
-  --text-disabled: #686D69;
+  --text-secondary: #A0A5A0;
+  --text-disabled: #6E736F;
   --primary: #315C46;
-  --primary-hover: #3B7055;
+  --primary-hover: #3D7056;
   --primary-text: #F3F6F4;
+  --selected: #263C30;
   --healthy: #5E9E7A;
   --failure: #CF7B73;
+  --info: #6FA8DC;
+  --warning: #D8A657;
+  --violet: #A893D9;
+  --teal: #6CC4B0;
+  --rose: #D98CB3;
+  --logo-filter: none;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+}
 
+:root {
   --font-sans: "Inter", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 
-  --radius-sm: 6px;
-  --radius-md: 8px;
+  --space-1: 2px;
+  --space-2: 6px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-6: 16px;
+  --space-8: 24px;
 
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-6: 24px;
+  /* Motion: strong ease-out for what enters, ease-in-out for what moves on screen. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-press: 140ms;
+  --dur-fast: 160ms;
+  --dur: 220ms;
+  --dur-slow: 320ms;
+
+  /* Depth for what floats over the page: menus, dialogs, the dragged card. */
+  --shadow-float: 0 12px 32px -8px rgb(0 0 0 / 0.55), 0 0 0 1px var(--border);
+  --backdrop: rgb(0 0 0 / 0.55);
+  --radius-lg: 12px;
 }

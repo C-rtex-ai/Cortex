@@ -37,10 +37,10 @@ impl Setup {
         }
     }
 
-    /// A workspace with the MCP server off: its port is a shared resource,
-    /// and these tests are not about it.
+    /// The `.cortex` folder of a workspace, with the MCP server off: its port
+    /// is a shared resource, and these tests are not about it.
     fn workspace(&self, name: &str) -> PathBuf {
-        let dir = self.root.path().join(name);
+        let dir = self.root.path().join(name).join(".cortex");
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("config.json"),
@@ -117,6 +117,7 @@ fn each_workspace_keeps_its_own_agents_and_the_switch_stops_and_frees_the_one_it
     let setup = Setup::new();
     let first = setup.workspace("First");
     let second = setup.root.path().join("Second");
+    let second_data = second.join(".cortex");
 
     let core = setup.boot(&first);
     let agent = setup.running_agent(&core);
@@ -124,15 +125,15 @@ fn each_workspace_keeps_its_own_agents_and_the_switch_stops_and_frees_the_one_it
 
     // A folder that does not exist yet becomes a new, empty workspace.
     let core = switched(setup.switch(&core, &second));
-    assert_eq!(core.data_dir(), second);
+    assert_eq!(core.data_dir(), second_data);
     assert_eq!(core.api().phase(), CorePhase::Ready);
     assert!(core.api().list_agents().unwrap().is_empty());
     assert!(core.api().list_projects().unwrap().is_empty());
     assert_eq!(logged(&first, "workspace.switching").len(), 1);
-    assert_eq!(logged(&second, "workspace.switched").len(), 1);
+    assert_eq!(logged(&second_data, "workspace.switched").len(), 1);
     assert_eq!(
         setup.history.recent(&correlation_id()).unwrap(),
-        [second.clone(), first.clone()]
+        [second_data.clone(), first.clone()]
     );
 
     // The first workspace was released, and its Agent was stopped, not lost.
@@ -143,7 +144,7 @@ fn each_workspace_keeps_its_own_agents_and_the_switch_stops_and_frees_the_one_it
     assert_eq!(agents[0].state(), AgentState::Stopped);
     assert_eq!(
         setup.history.recent(&correlation_id()).unwrap(),
-        [first, second]
+        [first, second_data]
     );
     core.shutdown().unwrap();
 }
@@ -181,7 +182,7 @@ fn a_refused_target_leaves_the_current_core_and_its_agents_running() {
 fn a_target_that_cannot_start_brings_the_previous_workspace_back() {
     let setup = Setup::new();
     let first = setup.workspace("First");
-    let broken = setup.root.path().join("Broken");
+    let broken = setup.root.path().join("Broken").join(".cortex");
     fs::create_dir_all(&broken).unwrap();
     fs::write(broken.join("config.json"), "{ not json").unwrap();
     let core = setup.boot(&first);
@@ -213,7 +214,7 @@ fn a_target_that_cannot_start_brings_the_previous_workspace_back() {
 fn when_neither_workspace_starts_no_core_runs_and_no_directory_stays_locked() {
     let setup = Setup::new();
     let first = setup.workspace("First");
-    let broken = setup.root.path().join("Broken");
+    let broken = setup.root.path().join("Broken").join(".cortex");
     fs::create_dir_all(&broken).unwrap();
     fs::write(broken.join("config.json"), "{ not json").unwrap();
     let core = setup.boot(&first);
@@ -234,7 +235,11 @@ fn when_neither_workspace_starts_no_core_runs_and_no_directory_stays_locked() {
     assert_eq!(core.api().phase(), CorePhase::Stopped);
 
     for dir in [&first, &broken] {
-        setup.workspace(dir.file_name().unwrap().to_str().unwrap());
+        fs::write(
+            dir.join("config.json"),
+            r#"{"schema_version": 1, "mcp": {"enabled": false}}"#,
+        )
+        .unwrap();
         setup.boot(dir).shutdown().unwrap();
     }
 }

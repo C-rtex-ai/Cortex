@@ -1,0 +1,76 @@
+/* Square like the rest of Cortex: a picture is a tile, not a circle. */
+.avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+}
+
+.logo {
+  width: 62%;
+  height: 62%;
+  object-fit: contain;
+}
+
+.mark {
+  filter: var(--logo-filter);
+}
+
+.initial {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+/* A group's picture: its Agents' logos in a 2×2 grid. */
+.group {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 1px;
+  padding: 1px;
+  background: var(--border);
+}
+
+/* One logo fills the tile; two sit side by side; three put the last one across. */
+.group[data-count="1"] {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
+}
+
+.group[data-count="2"] {
+  grid-template-rows: 1fr;
+}
+
+.group[data-count="3"] > .cell:last-child {
+  grid-column: span 2;
+}
+
+.cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  background: var(--elevated);
+}
+
+.cell .logo {
+  width: 70%;
+  height: 70%;
+}
+
+.cell .initial {
+  font-size: 8px;
+}
+
+.more {
+  font-size: 10px;
+  line-height: 1;
+  color: var(--text-secondary);
+}

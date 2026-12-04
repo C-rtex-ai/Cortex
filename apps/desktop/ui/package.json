@@ -8,16 +8,21 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "installer": "cd .. && tauri build"
+    "installer": "node scripts/stage-cli.mjs && cd .. && tauri build --config src-tauri/tauri.installer.conf.json"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.0",
     "@fontsource/jetbrains-mono": "^5.3.0",
     "@tauri-apps/api": "~2.11.1",
+    "@tauri-apps/plugin-dialog": "2.7.3",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
+    "lucide-react": "^1.86.0",
+    "marked": "18.0.14",
+    "motion": "^14.14.0",
     "react": "^19.3.0",
-    "react-dom": "^19.3.0"
+    "react-dom": "^19.3.0",
+    "simple-icons": "^16.39.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.0",

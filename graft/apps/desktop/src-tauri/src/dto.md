@@ -1,145 +1,225 @@
 # apps/desktop/src-tauri/src/dto.rs
 
-- ErrorCategoryDto · enum · L34-L38 — pub enum ErrorCategoryDto
-- ErrorDto · struct · L41-L49 — pub struct ErrorDto
-- task_failed · function · L55-L64 — pub fn task_failed(error: &tauri::Error) -> Self
-- system · function · L68-L77 — pub fn system(code: &'static str, message: String, remediation: &str) -> Self
-- closing · function · L80-L89 — pub fn closing() -> Self
-- from · function · L93-L112 — fn from(error: &CortexError) -> Self
-- CoreStatusDto · struct · L116-L129 — pub struct CoreStatusDto
-- McpStatusDto · struct · L132-L138 — pub struct McpStatusDto
-- WorkspacesDto · struct · L142-L148 — pub struct WorkspacesDto
-- WorkspaceDto · struct · L151-L155 — pub struct WorkspaceDto
-- WorkspaceSwitchDto · struct · L159-L164 — pub struct WorkspaceSwitchDto
-- PendingAuthorizationDto · struct · L172-L180 — pub struct PendingAuthorizationDto
-- from · function · L183-L192 — fn from(pending: &PendingAuthorization) -> Self
-- fmt · function · L196-L205 — fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
-- LocalTokenDto · struct · L210-L212 — pub struct LocalTokenDto
-- from · function · L215-L219 — fn from(status: LocalTokenStatus) -> Self
-- ConnectedClientDto · struct · L224-L230 — pub struct ConnectedClientDto
-- from · function · L233-L240 — fn from(client: &ConnectedClient) -> Self
-- ProjectDto · struct · L244-L249 — pub struct ProjectDto
-- from · function · L252-L259 — fn from(project: &Project) -> Self
-- RuntimeDto · struct · L265-L271 — pub struct RuntimeDto
-- from · function · L274-L282 — fn from(view: &RuntimeView) -> Self
-- AgentFailureDto · struct · L286-L289 — pub struct AgentFailureDto
-- from · function · L292-L297 — fn from(failure: &AgentFailure) -> Self
-- AgentDto · struct · L301-L322 — pub struct AgentDto
-- AgentWorkDto · struct · L328-L340 — pub struct AgentWorkDto
-- StepProgressDto · struct · L343-L346 — pub struct StepProgressDto
-- from · function · L349-L364 — fn from(work: &AgentWork) -> Self
-- new · function · L368-L392 — pub fn new(agent: &Agent, work: &AgentWork, terminal_prompt: Option<TerminalPrompt>) -> Self
-- CauseDto · struct · L397-L400 — pub struct CauseDto
-- from · function · L403-L408 — fn from(cause: &Cause) -> Self
-- AttemptDto · struct · L414-L440 — pub struct AttemptDto
-- RoutingDecisionDto · struct · L444-L458 — pub struct RoutingDecisionDto
-- RouteChoiceDto · struct · L461-L464 — pub struct RouteChoiceDto
-- RoutingExclusionDto · struct · L467-L476 — pub struct RoutingExclusionDto
-- from · function · L479-L488 — fn from(exclusion: &RoutingExclusion) -> Self
-- from · function · L492-L497 — fn from(choice: &RouteChoice) -> Self
-- from · function · L501-L519 — fn from(decision: &RoutingDecision) -> Self
-- from · function · L523-L565 — fn from(attempt: &Execution) -> Self
-- TaskResultDto · struct · L571-L577 — pub struct TaskResultDto
-- from · function · L580-L591 — fn from(result: &TaskResult) -> Self
-- WaitingDto · struct · L596-L602 — pub struct WaitingDto
-- from · function · L605-L615 — fn from(waiting: &Waiting) -> Self
-- TaskDto · struct · L619-L653 — pub struct TaskDto
-- from · function · L656-L697 — fn from(view: &TaskView) -> Self
-- ObjectiveDto · struct · L702-L714 — pub struct ObjectiveDto
-- from · function · L717-L729 — fn from(view: &ObjectiveView) -> Self
-- ConversationDto · struct · L734-L737 — pub struct ConversationDto
-- from · function · L740-L745 — fn from(conversation: &Conversation) -> Self
-- ProposalSourceDto · enum · L751-L757 — pub enum ProposalSourceDto
-- ProposedTaskDto · struct · L760-L770 — pub struct ProposedTaskDto
-- PlanDto · struct · L773-L776 — pub struct PlanDto
-- ResolutionDto · struct · L779-L785 — pub struct ResolutionDto
-- ProposalDto · struct · L790-L801 — pub struct ProposalDto
-- from · function · L804-L846 — fn from(proposal: &Proposal) -> Self
-- ApprovedProposalDto · struct · L851-L854 — pub struct ApprovedProposalDto
-- from · function · L857-L862 — fn from(approved: &ApprovedProposal) -> Self
-- OutputLineDto · struct · L866-L870 — pub struct OutputLineDto
-- from · function · L873-L879 — fn from(line: &OutputLine) -> Self
-- OutputSliceDto · struct · L883-L886 — pub struct OutputSliceDto
-- from · function · L889-L894 — fn from(slice: &OutputSlice) -> Self
-- TerminalInfoDto · struct · L899-L903 — pub struct TerminalInfoDto
-- from · function · L906-L912 — fn from(info: &TerminalInfo) -> Self
-- TerminalSliceDto · struct · L918-L923 — pub struct TerminalSliceDto
-- from · function · L926-L933 — fn from(slice: &TerminalSlice) -> Self
-- base64 · function · L938-L955 — fn base64(bytes: &[u8]) -> String
-- ALPHABET · constant · L939-L939 — const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-- ProcessOwnerDto · struct · L958-L961 — pub struct ProcessOwnerDto
-- ProcessDto · struct · L968-L978 — pub struct ProcessDto
-- from · function · L981-L996 — fn from(process: &ProcessSnapshot) -> Self
-- SkillScopeDto · struct · L1002-L1005 — pub struct SkillScopeDto
-- from · function · L1008-L1013 — fn from(scope: &SkillScope) -> Self
-- SkillOriginDto · struct · L1018-L1021 — pub struct SkillOriginDto
-- from · function · L1024-L1029 — fn from(source: &SkillSource) -> Self
-- SkillDto · struct · L1034-L1050 — pub struct SkillDto
-- from · function · L1053-L1075 — fn from(skill: &SkillView) -> Self
-- InvalidSkillDto · struct · L1080-L1085 — pub struct InvalidSkillDto
-- from · function · L1088-L1095 — fn from(invalid: &InvalidSkill) -> Self
-- skill_ids · function · L1098-L1100 — fn skill_ids(ids: &[SkillId]) -> Vec<String>
-- SkillConflictDto · struct · L1105-L1110 — pub struct SkillConflictDto
-- from · function · L1113-L1124 — fn from(conflict: &SkillConflict) -> Self
-- EffectiveSkillDto · struct · L1129-L1139 — pub struct EffectiveSkillDto
-- from · function · L1142-L1151 — fn from(entry: &EffectiveSkill) -> Self
-- AgentSkillsDto · struct · L1156-L1161 — pub struct AgentSkillsDto
-- from · function · L1164-L1175 — fn from(effective: &AgentSkills) -> Self
-- RuntimeSetupDto · struct · L1180-L1184 — pub struct RuntimeSetupDto
-- from · function · L1187-L1197 — fn from(view: &RuntimeSetupView) -> Self
-- RuntimeSetupItemDto · struct · L1201-L1218 — pub struct RuntimeSetupItemDto
-- InstallOfferDto · struct · L1221-L1227 — pub struct InstallOfferDto
-- InstallTaskDto · struct · L1230-L1238 — pub struct InstallTaskDto
-- from · function · L1241-L1272 — fn from(item: &RuntimeSetupItem) -> Self
-- SkillsDto · struct · L1277-L1282 — pub struct SkillsDto
-- from · function · L1285-L1292 — fn from(view: &SkillsView) -> Self
-- PolicyScopeDto · struct · L1298-L1301 — pub struct PolicyScopeDto
-- from · function · L1304-L1311 — fn from(scope: &PolicyScope) -> Self
-- SettingDto · struct · L1318-L1321 — pub struct SettingDto
-- setting · function · L1323-L1328 — fn setting(field: impl Into<String>, value: impl Into<String>) -> SettingDto
-- InvalidEntryDto · struct · L1333-L1337 — pub struct InvalidEntryDto
-- from · function · L1340-L1346 — fn from(entry: &InvalidEntry) -> Self
-- HookActionDto · struct · L1353-L1359 — pub struct HookActionDto
-- from · function · L1362-L1393 — fn from(action: &HookAction) -> Self
-- HookDto · struct · L1398-L1407 — pub struct HookDto
-- from · function · L1410-L1435 — fn from(hook: &HookDefinition) -> Self
-- HookRunDto · struct · L1440-L1450 — pub struct HookRunDto
-- from · function · L1453-L1468 — fn from(run: &HookRun) -> Self
-- HooksDto · struct · L1473-L1477 — pub struct HooksDto
-- from · function · L1480-L1486 — fn from(view: &HooksView) -> Self
-- retry_on_text · function · L1489-L1495 — fn retry_on_text(retry_on: RetryOn) -> String
-- idle_text · function · L1497-L1502 — fn idle_text(idle: IdleRelease) -> String
-- rules_text · function · L1506-L1538 — fn rules_text(rules: &[RoutingRule]) -> String
-- fallbacks_text · function · L1541-L1554 — fn fallbacks_text(fallbacks: &FallbackChains) -> String
-- task_types_text · function · L1556-L1562 — fn task_types_text(types: &[TaskType]) -> String
-- yes_no · function · L1564-L1566 — fn yes_no(value: bool) -> &'static str
-- BehaviorDto · struct · L1571-L1576 — pub struct BehaviorDto
-- from · function · L1579-L1628 — fn from(behavior: &BehaviorDefinition) -> Self
-- IgnoredPermissionsDto · struct · L1633-L1638 — pub struct IgnoredPermissionsDto
-- from · function · L1641-L1648 — fn from(ignored: &IgnoredPermissions) -> Self
-- BehaviorConflictDto · struct · L1654-L1658 — pub struct BehaviorConflictDto
-- from · function · L1661-L1667 — fn from(conflict: &BehaviorConflict) -> Self
-- EffectiveSettingDto · struct · L1673-L1678 — pub struct EffectiveSettingDto
-- effective · function · L1680-L1691 — fn effective<T>(
-- AgentBehaviorsDto · struct · L1696-L1700 — pub struct AgentBehaviorsDto
-- from · function · L1703-L1774 — fn from(agent: &AgentBehaviors) -> Self
-- BehaviorsDto · struct · L1780-L1786 — pub struct BehaviorsDto
-- from · function · L1789-L1805 — fn from(view: &BehaviorsView) -> Self
-- CortexEventDto · struct · L1810-L1815 — pub struct CortexEventDto
-- from · function · L1818-L1825 — fn from(event: &Event) -> Self
-- SettingsDto · struct · L1831-L1840 — pub struct SettingsDto
-- RouterStatusDto · struct · L1843-L1848 — pub struct RouterStatusDto
-- from · function · L1851-L1863 — fn from(view: &SettingsView) -> Self
-- ApprovalDto · struct · L1868-L1886 — pub struct ApprovalDto
-- from · function · L1889-L1904 — fn from(view: &ApprovalView) -> Self
-- PreferencesDto · struct · L1909-L1928 — pub struct PreferencesDto
-- tests · module · L1931-L2160 — mod tests
-- the_work_of_an_agent_serializes_with_the_ids_the_window_maps · function · L1946-L1976 — fn the_work_of_an_agent_serializes_with_the_ids_the_window_maps()
-- a_routing_decision_serializes_as_the_tasks_screen_reads_it · function · L1981-L2023 — fn a_routing_decision_serializes_as_the_tasks_screen_reads_it()
-- Layer · struct · L2027-L2030 — struct Layer
-- fmt · function · L2033-L2035 — fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
-- source · function · L2039-L2043 — fn source(&self) -> Option<&(dyn Error + 'static)>
-- a_process_serializes_as_the_adr_contract · function · L2049-L2088 — fn a_process_serializes_as_the_adr_contract()
-- terminal_bytes_travel_as_base64 · function · L2092-L2105 — fn terminal_bytes_travel_as_base64()
-- a_terminal_slice_serializes_as_the_adr_contract · function · L2108-L2120 — fn a_terminal_slice_serializes_as_the_adr_contract()
-- an_error_keeps_its_fields_and_the_whole_chain_of_causes · function · L2123-L2159 — fn an_error_keeps_its_fields_and_the_whole_chain_of_causes()
+- ErrorCategoryDto · enum · L53-L57 — pub enum ErrorCategoryDto
+- ErrorDto · struct · L60-L68 — pub struct ErrorDto
+- task_failed · function · L74-L83 — pub fn task_failed(error: &tauri::Error) -> Self
+- system · function · L87-L96 — pub fn system(code: &'static str, message: String, remediation: &str) -> Self
+- closing · function · L99-L108 — pub fn closing() -> Self
+- from · function · L112-L131 — fn from(error: &CortexError) -> Self
+- CoreStatusDto · struct · L135-L148 — pub struct CoreStatusDto
+- McpStatusDto · struct · L151-L157 — pub struct McpStatusDto
+- WorkspacesDto · struct · L161-L167 — pub struct WorkspacesDto
+- WorkspaceDto · struct · L170-L174 — pub struct WorkspaceDto
+- WorkspaceSwitchDto · struct · L178-L183 — pub struct WorkspaceSwitchDto
+- PendingAuthorizationDto · struct · L191-L199 — pub struct PendingAuthorizationDto
+- from · function · L202-L211 — fn from(pending: &PendingAuthorization) -> Self
+- fmt · function · L215-L224 — fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
+- LocalTokenDto · struct · L229-L231 — pub struct LocalTokenDto
+- from · function · L234-L238 — fn from(status: LocalTokenStatus) -> Self
+- ConnectedClientDto · struct · L243-L249 — pub struct ConnectedClientDto
+- from · function · L252-L259 — fn from(client: &ConnectedClient) -> Self
+- ProjectDto · struct · L263-L268 — pub struct ProjectDto
+- from · function · L271-L278 — fn from(project: &Project) -> Self
+- ProjectInsightsDto · struct · L286-L303 — pub struct ProjectInsightsDto
+- ProjectLimitsDto · struct · L307-L313 — pub struct ProjectLimitsDto
+- from · function · L316-L355 — fn from(insights: &ProjectInsights) -> Self
+- RepositoryDto · struct · L360-L377 — pub struct RepositoryDto
+- WorkingTreeDto · struct · L380-L388 — pub struct WorkingTreeDto
+- from · function · L391-L428 — fn from(repository: &Repository) -> Self
+- StackFindingDto · struct · L433-L442 — pub struct StackFindingDto
+- from · function · L445-L453 — fn from(finding: &StackFinding) -> Self
+- InstructionDto · struct · L460-L487 — pub struct InstructionDto
+- from · function · L490-L506 — fn from(view: &InstructionView) -> Self
+- SkippedDto · struct · L511-L516 — pub struct SkippedDto
+- from · function · L519-L525 — fn from(skipped: &Skipped) -> Self
+- RuntimeContextDto · struct · L530-L534 — pub struct RuntimeContextDto
+- RuntimeDto · struct · L539-L545 — pub struct RuntimeDto
+- from · function · L548-L556 — fn from(view: &RuntimeView) -> Self
+- AgentFailureDto · struct · L560-L563 — pub struct AgentFailureDto
+- from · function · L566-L571 — fn from(failure: &AgentFailure) -> Self
+- AgentDto · struct · L575-L596 — pub struct AgentDto
+- AgentWorkDto · struct · L602-L614 — pub struct AgentWorkDto
+- StepProgressDto · struct · L617-L620 — pub struct StepProgressDto
+- from · function · L623-L638 — fn from(work: &AgentWork) -> Self
+- new · function · L642-L666 — pub fn new(agent: &Agent, work: &AgentWork, terminal_prompt: Option<TerminalPrompt>) -> Self
+- CauseDto · struct · L671-L674 — pub struct CauseDto
+- from · function · L677-L682 — fn from(cause: &Cause) -> Self
+- AttemptDto · struct · L688-L714 — pub struct AttemptDto
+- RoutingDecisionDto · struct · L718-L732 — pub struct RoutingDecisionDto
+- RouteChoiceDto · struct · L735-L738 — pub struct RouteChoiceDto
+- RoutingExclusionDto · struct · L741-L750 — pub struct RoutingExclusionDto
+- from · function · L753-L762 — fn from(exclusion: &RoutingExclusion) -> Self
+- from · function · L766-L771 — fn from(choice: &RouteChoice) -> Self
+- from · function · L775-L793 — fn from(decision: &RoutingDecision) -> Self
+- from · function · L797-L839 — fn from(attempt: &Execution) -> Self
+- TaskResultDto · struct · L845-L851 — pub struct TaskResultDto
+- from · function · L854-L865 — fn from(result: &TaskResult) -> Self
+- WaitingDto · struct · L870-L876 — pub struct WaitingDto
+- from · function · L879-L889 — fn from(waiting: &Waiting) -> Self
+- TaskDto · struct · L893-L927 — pub struct TaskDto
+- from · function · L930-L971 — fn from(view: &TaskView) -> Self
+- ObjectiveDto · struct · L976-L988 — pub struct ObjectiveDto
+- from · function · L991-L1003 — fn from(view: &ObjectiveView) -> Self
+- ConversationDto · struct · L1008-L1011 — pub struct ConversationDto
+- from · function · L1014-L1019 — fn from(conversation: &Conversation) -> Self
+- ProposalSourceDto · enum · L1025-L1031 — pub enum ProposalSourceDto
+- ProposedTaskDto · struct · L1034-L1044 — pub struct ProposedTaskDto
+- PlanDto · struct · L1047-L1050 — pub struct PlanDto
+- ResolutionDto · struct · L1053-L1059 — pub struct ResolutionDto
+- ProposalDto · struct · L1064-L1075 — pub struct ProposalDto
+- from · function · L1078-L1120 — fn from(proposal: &Proposal) -> Self
+- ApprovedProposalDto · struct · L1125-L1128 — pub struct ApprovedProposalDto
+- from · function · L1131-L1136 — fn from(approved: &ApprovedProposal) -> Self
+- OutputLineDto · struct · L1140-L1146 — pub struct OutputLineDto
+- from · function · L1149-L1156 — fn from(line: &OutputLine) -> Self
+- OutputSliceDto · struct · L1160-L1163 — pub struct OutputSliceDto
+- from · function · L1166-L1171 — fn from(slice: &OutputSlice) -> Self
+- TerminalInfoDto · struct · L1176-L1180 — pub struct TerminalInfoDto
+- from · function · L1183-L1189 — fn from(info: &TerminalInfo) -> Self
+- TerminalSliceDto · struct · L1195-L1200 — pub struct TerminalSliceDto
+- from · function · L1203-L1210 — fn from(slice: &TerminalSlice) -> Self
+- base64 · function · L1215-L1232 — fn base64(bytes: &[u8]) -> String
+- ALPHABET · constant · L1216-L1216 — const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+- ProcessOwnerDto · struct · L1235-L1238 — pub struct ProcessOwnerDto
+- ProcessDto · struct · L1245-L1255 — pub struct ProcessDto
+- from · function · L1258-L1273 — fn from(process: &ProcessSnapshot) -> Self
+- SkillScopeDto · struct · L1279-L1282 — pub struct SkillScopeDto
+- from · function · L1285-L1290 — fn from(scope: &SkillScope) -> Self
+- SkillOriginDto · struct · L1295-L1298 — pub struct SkillOriginDto
+- from · function · L1301-L1306 — fn from(source: &SkillSource) -> Self
+- SkillDto · struct · L1311-L1327 — pub struct SkillDto
+- from · function · L1330-L1352 — fn from(skill: &SkillView) -> Self
+- InvalidSkillDto · struct · L1357-L1362 — pub struct InvalidSkillDto
+- from · function · L1365-L1372 — fn from(invalid: &InvalidSkill) -> Self
+- skill_ids · function · L1375-L1377 — fn skill_ids(ids: &[SkillId]) -> Vec<String>
+- SkillConflictDto · struct · L1382-L1387 — pub struct SkillConflictDto
+- from · function · L1390-L1401 — fn from(conflict: &SkillConflict) -> Self
+- EffectiveSkillDto · struct · L1406-L1416 — pub struct EffectiveSkillDto
+- from · function · L1419-L1428 — fn from(entry: &EffectiveSkill) -> Self
+- AgentSkillsDto · struct · L1433-L1438 — pub struct AgentSkillsDto
+- from · function · L1441-L1452 — fn from(effective: &AgentSkills) -> Self
+- RuntimeSetupDto · struct · L1457-L1461 — pub struct RuntimeSetupDto
+- from · function · L1464-L1474 — fn from(view: &RuntimeSetupView) -> Self
+- RuntimeSetupItemDto · struct · L1478-L1495 — pub struct RuntimeSetupItemDto
+- InstallOfferDto · struct · L1498-L1504 — pub struct InstallOfferDto
+- InstallTaskDto · struct · L1507-L1515 — pub struct InstallTaskDto
+- from · function · L1518-L1549 — fn from(item: &RuntimeSetupItem) -> Self
+- SkillsDto · struct · L1554-L1559 — pub struct SkillsDto
+- from · function · L1562-L1569 — fn from(view: &SkillsView) -> Self
+- PolicyScopeDto · struct · L1575-L1578 — pub struct PolicyScopeDto
+- from · function · L1581-L1588 — fn from(scope: &PolicyScope) -> Self
+- SettingDto · struct · L1595-L1598 — pub struct SettingDto
+- setting · function · L1600-L1605 — fn setting(field: impl Into<String>, value: impl Into<String>) -> SettingDto
+- InvalidEntryDto · struct · L1610-L1614 — pub struct InvalidEntryDto
+- from · function · L1617-L1623 — fn from(entry: &InvalidEntry) -> Self
+- HookActionDto · struct · L1630-L1636 — pub struct HookActionDto
+- from · function · L1639-L1670 — fn from(action: &HookAction) -> Self
+- HookDto · struct · L1675-L1684 — pub struct HookDto
+- from · function · L1687-L1712 — fn from(hook: &HookDefinition) -> Self
+- HookRunDto · struct · L1717-L1727 — pub struct HookRunDto
+- from · function · L1730-L1745 — fn from(run: &HookRun) -> Self
+- HooksDto · struct · L1750-L1754 — pub struct HooksDto
+- from · function · L1757-L1763 — fn from(view: &HooksView) -> Self
+- retry_on_text · function · L1766-L1772 — fn retry_on_text(retry_on: RetryOn) -> String
+- idle_text · function · L1774-L1779 — fn idle_text(idle: IdleRelease) -> String
+- rules_text · function · L1783-L1815 — fn rules_text(rules: &[RoutingRule]) -> String
+- fallbacks_text · function · L1818-L1831 — fn fallbacks_text(fallbacks: &FallbackChains) -> String
+- task_types_text · function · L1833-L1839 — fn task_types_text(types: &[TaskType]) -> String
+- yes_no · function · L1841-L1843 — fn yes_no(value: bool) -> &'static str
+- BehaviorDto · struct · L1848-L1853 — pub struct BehaviorDto
+- from · function · L1856-L1905 — fn from(behavior: &BehaviorDefinition) -> Self
+- IgnoredPermissionsDto · struct · L1910-L1915 — pub struct IgnoredPermissionsDto
+- from · function · L1918-L1925 — fn from(ignored: &IgnoredPermissions) -> Self
+- BehaviorConflictDto · struct · L1931-L1935 — pub struct BehaviorConflictDto
+- from · function · L1938-L1944 — fn from(conflict: &BehaviorConflict) -> Self
+- EffectiveSettingDto · struct · L1950-L1955 — pub struct EffectiveSettingDto
+- effective · function · L1957-L1968 — fn effective<T>(
+- AgentBehaviorsDto · struct · L1973-L1977 — pub struct AgentBehaviorsDto
+- from · function · L1980-L2051 — fn from(agent: &AgentBehaviors) -> Self
+- BehaviorsDto · struct · L2057-L2063 — pub struct BehaviorsDto
+- from · function · L2066-L2082 — fn from(view: &BehaviorsView) -> Self
+- CortexEventDto · struct · L2087-L2092 — pub struct CortexEventDto
+- from · function · L2095-L2102 — fn from(event: &Event) -> Self
+- SettingsDto · struct · L2108-L2117 — pub struct SettingsDto
+- RouterStatusDto · struct · L2120-L2125 — pub struct RouterStatusDto
+- from · function · L2128-L2140 — fn from(view: &SettingsView) -> Self
+- ApprovalDto · struct · L2145-L2163 — pub struct ApprovalDto
+- from · function · L2166-L2181 — fn from(view: &ApprovalView) -> Self
+- PreferencesDto · struct · L2186-L2205 — pub struct PreferencesDto
+- AccountDto · struct · L2210-L2218 — pub struct AccountDto
+- AccountProfileDto · struct · L2222-L2226 — pub struct AccountProfileDto
+- AccountIdentityDto · struct · L2229-L2234 — pub struct AccountIdentityDto
+- from · function · L2237-L2259 — fn from(view: &AccountView) -> Self
+- GitHubDto · struct · L2267-L2279 — pub struct GitHubDto
+- GitHubPermissionDto · struct · L2282-L2285 — pub struct GitHubPermissionDto
+- from · function · L2288-L2305 — fn from(view: &GitHubView) -> Self
+- ConnectPromptDto · struct · L2310-L2315 — pub struct ConnectPromptDto
+- from · function · L2318-L2324 — fn from(prompt: &ConnectPrompt) -> Self
+- RemoteRepositoryDto · struct · L2328-L2335 — pub struct RemoteRepositoryDto
+- RepositoryListDto · struct · L2338-L2344 — pub struct RepositoryListDto
+- from · function · L2347-L2363 — fn from(list: &RepositoryList) -> Self
+- RemoteBranchDto · struct · L2367-L2371 — pub struct RemoteBranchDto
+- BranchListDto · struct · L2374-L2377 — pub struct BranchListDto
+- from · function · L2380-L2392 — fn from(list: &BranchList) -> Self
+- GitHubLinkDto · struct · L2397-L2401 — pub struct GitHubLinkDto
+- from · function · L2404-L2410 — fn from(link: &GitHubLink) -> Self
+- RemoteCheckDto · struct · L2415-L2422 — pub struct RemoteCheckDto
+- ProjectGitHubDto · struct · L2427-L2434 — pub struct ProjectGitHubDto
+- from · function · L2437-L2463 — fn from(status: &ProjectGitHub) -> Self
+- ChangedFileDto · struct · L2467-L2477 — pub struct ChangedFileDto
+- RepositoryChangesDto · struct · L2481-L2492 — pub struct RepositoryChangesDto
+- from · function · L2495-L2527 — fn from(changes: &RepositoryChanges) -> Self
+- CommitDto · struct · L2531-L2538 — pub struct CommitDto
+- from · function · L2541-L2549 — fn from(commit: &CommitSummary) -> Self
+- FileDiffDto · struct · L2554-L2561 — pub struct FileDiffDto
+- from · function · L2564-L2572 — fn from(diff: &FileDiff) -> Self
+- SnapshotDto · struct · L2577-L2586 — pub struct SnapshotDto
+- from · function · L2589-L2599 — fn from(view: &SnapshotView) -> Self
+- RestoredProjectDto · struct · L2604-L2612 — pub struct RestoredProjectDto
+- from · function · L2615-L2624 — fn from(restored: &RestoredProject) -> Self
+- UsageDto · struct · L2631-L2633 — pub struct UsageDto
+- from · function · L2636-L2640 — fn from(snapshot: &UsageSnapshot) -> Self
+- RuntimeUsageDto · struct · L2644-L2671 — pub struct RuntimeUsageDto
+- from · function · L2674-L2720 — fn from(runtime: &RuntimeUsage) -> Self
+- UsageAmountDto · struct · L2724-L2728 — pub struct UsageAmountDto
+- from · function · L2731-L2737 — fn from(amount: &UsageAmount) -> Self
+- UsageWindowDto · struct · L2741-L2749 — pub struct UsageWindowDto
+- from · function · L2752-L2760 — fn from(window: &UsageWindow) -> Self
+- UsageConsumptionDto · struct · L2764-L2769 — pub struct UsageConsumptionDto
+- AgentsUsageDto · struct · L2772-L2781 — pub struct AgentsUsageDto
+- from · function · L2784-L2792 — fn from(agents: &AgentsUsage) -> Self
+- from · function · L2796-L2803 — fn from(consumption: &UsageConsumption) -> Self
+- tests · module · L2807-L3200 — mod tests
+- the_work_of_an_agent_serializes_with_the_ids_the_window_maps · function · L2822-L2852 — fn the_work_of_an_agent_serializes_with_the_ids_the_window_maps()
+- a_routing_decision_serializes_as_the_tasks_screen_reads_it · function · L2857-L2899 — fn a_routing_decision_serializes_as_the_tasks_screen_reads_it()
+- Layer · struct · L2903-L2906 — struct Layer
+- fmt · function · L2909-L2911 — fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
+- source · function · L2915-L2919 — fn source(&self) -> Option<&(dyn Error + 'static)>
+- a_process_serializes_as_the_adr_contract · function · L2925-L2964 — fn a_process_serializes_as_the_adr_contract()
+- terminal_bytes_travel_as_base64 · function · L2968-L2981 — fn terminal_bytes_travel_as_base64()
+- a_terminal_slice_serializes_as_the_adr_contract · function · L2984-L2996 — fn a_terminal_slice_serializes_as_the_adr_contract()
+- an_error_keeps_its_fields_and_the_whole_chain_of_causes · function · L2999-L3035 — fn an_error_keeps_its_fields_and_the_whole_chain_of_causes()
+- an_account_serializes_with_the_contract_fields_and_no_token · function · L3039-L3103 — fn an_account_serializes_with_the_contract_fields_and_no_token()
+- the_github_dtos_serialize_with_the_contract_fields_and_no_secret · function · L3108-L3199 — fn the_github_dtos_serialize_with_the_contract_fields_and_no_secret()
+- ParticipantDto · struct · L3207-L3216 — pub struct ParticipantDto
+- from · function · L3219-L3229 — fn from(participant: &Participant) -> Self
+- DelegationDto · struct · L3234-L3251 — pub struct DelegationDto
+- from · function · L3254-L3271 — fn from(view: &DelegationView) -> Self
+- CollaborationMessageDto · struct · L3277-L3289 — pub struct CollaborationMessageDto
+- MESSAGE_PREVIEW_CHARS · constant · L3292-L3292 — const MESSAGE_PREVIEW_CHARS: usize = 160;
+- from · function · L3295-L3312 — fn from(message: &Message) -> Self
+- CollaborationProblemDto · struct · L3317-L3320 — pub struct CollaborationProblemDto
+- CollaborationDto · struct · L3325-L3334 — pub struct CollaborationDto
+- from · function · L3337-L3358 — fn from(view: &CollaborationView) -> Self
+- usage_tests · module · L3362-L3470 — mod usage_tests
+- usage_serializes_the_numbers_the_cli_gave_and_nothing_it_did_not · function · L3367-L3469 — fn usage_serializes_the_numbers_the_cli_gave_and_nothing_it_did_not()
+- GroupPostDto · struct · L3474-L3491 — pub struct GroupPostDto
+- ReferenceDto · struct · L3496-L3504 — pub struct ReferenceDto
+- from · function · L3507-L3514 — fn from(entry: &ReferenceEntry) -> Self
+- FileMatchDto · struct · L3519-L3523 — pub struct FileMatchDto
+- from · function · L3526-L3532 — fn from(file: &FileMatch) -> Self
+- from · function · L3536-L3554 — fn from(post: &GroupEntry) -> Self
+- GroupReadDto · struct · L3559-L3562 — pub struct GroupReadDto
+- from · function · L3565-L3570 — fn from(read: &GroupRead) -> Self
+- reference_tests · module · L3574-L3605 — mod reference_tests
+- a_reference_reads_and_shows_as_the_window_writes_it · function · L3581-L3604 — fn a_reference_reads_and_shows_as_the_window_writes_it()

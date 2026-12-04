@@ -1751,6 +1751,23 @@ fn tool_started(call_id: &str, tool: ToolKind) -> RuntimeActivity {
     RuntimeActivity::ToolStarted {
         call_id: call_id.to_owned(),
         tool,
+        detail: ToolDetail::default(),
+    }
+}
+
+fn tool_called(
+    call_id: &str,
+    tool: ToolKind,
+    name: Option<&str>,
+    target: Option<&str>,
+) -> RuntimeActivity {
+    RuntimeActivity::ToolStarted {
+        call_id: call_id.to_owned(),
+        tool,
+        detail: ToolDetail {
+            name: name.map(str::to_owned),
+            target: target.map(str::to_owned),
+        },
     }
 }
 
@@ -1758,6 +1775,7 @@ fn tool_finished(call_id: &str, succeeded: bool) -> RuntimeActivity {
     RuntimeActivity::ToolFinished {
         call_id: call_id.to_owned(),
         succeeded,
+        output: None,
     }
 }
 
@@ -1838,10 +1856,22 @@ fn tool_calls_and_their_ends_are_reported_among_the_output_in_stream_order() {
         fixture.sink.events(),
         [
             output("Reading"),
-            RuntimeEvent::Activity(tool_started("call_1", ToolKind::Read)),
+            RuntimeEvent::Activity(tool_called("call_1", ToolKind::Read, Some("read"), None)),
+            // The path came with the update, which reports the start again with it.
+            RuntimeEvent::Activity(tool_called(
+                "call_1",
+                ToolKind::Read,
+                None,
+                Some("src/lib.rs")
+            )),
             RuntimeEvent::Activity(tool_finished("call_1", true)),
             output("Testing"),
-            RuntimeEvent::Activity(tool_started("call_2", execute(Some("cargo test")))),
+            RuntimeEvent::Activity(tool_called(
+                "call_2",
+                execute(Some("cargo test")),
+                Some("bash"),
+                None
+            )),
             RuntimeEvent::Activity(tool_finished("call_2", false)),
             RuntimeEvent::TurnEnded(TurnOutcome::Completed {
                 result: Some("Reading\nTesting\n".to_owned())
@@ -1964,7 +1994,7 @@ fn a_shell_call_announced_without_its_command_is_started_again_once_with_it() {
     assert_eq!(
         fixture.sink.activities(),
         [
-            tool_started("call_1", execute(None)),
+            tool_called("call_1", execute(None), Some("bash"), None),
             tool_started("call_1", execute(Some("cargo test"))),
             tool_finished("call_1", true),
             tool_started("call_2", execute(Some("ls"))),
@@ -1990,6 +2020,33 @@ fn a_tool_call_already_ended_when_announced_is_started_and_ended() {
             "{status}"
         );
     }
+}
+
+#[test]
+fn an_ended_tool_call_reports_the_text_it_came_back_with() {
+    let ended = |extra: Value| {
+        let mut body = tool_call_update_body("call_1", "completed");
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        activities_of(body)
+    };
+    let finished = |output: Option<&str>| RuntimeActivity::ToolFinished {
+        call_id: "call_1".to_owned(),
+        succeeded: true,
+        output: output.map(str::to_owned),
+    };
+    assert_eq!(
+        ended(
+            json!({"content": [{"type": "content", "content": {"type": "text", "text": "3 passed"}}]})
+        ),
+        [finished(Some("3 passed"))]
+    );
+    assert_eq!(
+        ended(json!({"rawOutput": {"output": "from raw"}})),
+        [finished(Some("from raw"))]
+    );
+    assert_eq!(ended(json!({"rawOutput": {}})), [finished(None)]);
 }
 
 #[test]

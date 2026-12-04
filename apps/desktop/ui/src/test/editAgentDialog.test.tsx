@@ -70,7 +70,7 @@ describe("Edit agent dialog", () => {
       "Structured",
       "Terminal",
     ]);
-    expect(dialog.getByText(/^A console in the right panel/)).toBeInTheDocument();
+    expect(dialog.getByText(/^A chat in Chats/)).toBeInTheDocument();
     expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
 
     await user.selectOptions(interaction, "Terminal");
@@ -243,8 +243,12 @@ describe("Edit agent dialog", () => {
     await user.click(dialog.getByRole("button", { name: "Save" }));
 
     const notice = await dialog.findByRole("status");
-    expect(notice).toHaveTextContent("is STARTING");
+    expect(notice).toHaveTextContent("The agent is not in a state that allows that.");
     expect(notice).toHaveTextContent("Stop the agent first.");
+    expect(notice).not.toHaveTextContent("STARTING");
+    expect(notice).not.toHaveTextContent("agent.state_conflict");
+    await user.click(dialog.getByRole("button", { name: "Show details" }));
+    expect(notice).toHaveTextContent("is STARTING");
     expect(notice).toHaveTextContent("agent.state_conflict");
     expect(core.agents[0].interaction).toBe("structured");
     expect(dialog.getByRole("button", { name: "Save" })).toBeEnabled();
@@ -270,6 +274,8 @@ describe("Edit agent dialog", () => {
     const alert = await dialog.findByRole("alert");
     expect(alert).toHaveTextContent("Claude Code has no interactive terminal");
     expect(alert).toHaveTextContent("Use the structured interaction mode.");
+    expect(alert).not.toHaveTextContent("runtime.capability_missing");
+    await user.click(dialog.getByRole("button", { name: "Show details" }));
     expect(alert).toHaveTextContent("runtime.capability_missing");
 
     const slow = deferred<Awaited<ReturnType<FakeCore["updateAgentConfig"]>>>();

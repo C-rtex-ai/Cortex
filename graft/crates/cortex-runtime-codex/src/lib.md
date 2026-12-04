@@ -28,70 +28,71 @@
 - contract_version · function · L250-L252 — fn contract_version(&self) -> u32
 - identity · function · L254-L261 — fn identity(&self) -> RuntimeIdentity
 - capabilities · function · L263-L280 — fn capabilities(&self) -> RuntimeCapabilities
-- models · function · L282-L292 — fn models(&self) -> ModelSupport
-- health · function · L294-L300 — fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
-- setup · function · L302-L320 — fn setup(&self) -> Option<RuntimeSetup>
-- start · function · L322-L375 — fn start(
-- start_terminal · function · L381-L410 — fn start_terminal(
-- model_arguments · function · L414-L435 — fn model_arguments(
-- skill_arguments · function · L439-L448 — fn skill_arguments(skills: &[SkillRef]) -> Vec<String>
-- toml_string · function · L451-L468 — fn toml_string(text: &str) -> String
-- is_exe · function · L470-L473 — fn is_exe(path: &Path) -> bool
-- locate · function · L477-L484 — fn locate(locator: &dyn ExecutableLocator) -> Option<PathBuf>
-- read_sign_in · function · L490-L496 — fn read_sign_in(outcome: &CommandOutcome) -> SignIn
-- is_thread_id · function · L500-L506 — fn is_thread_id(id: &str) -> bool
-- Translated · enum · L510-L536 — enum Translated
-- translate · function · L538-L576 — fn translate(line: &str) -> Translated
-- plan_item · function · L579-L596 — fn plan_item(item: &Value) -> Translated
-- tool_item · function · L600-L621 — fn tool_item(item: &Value, completed: bool) -> Translated
-- status_outcome · function · L625-L631 — fn status_outcome(item: &Value) -> Option<bool>
-- command_outcome · function · L636-L642 — fn command_outcome(item: &Value) -> Option<bool>
-- failure_message · function · L646-L659 — fn failure_message(raw: Option<&str>) -> String
-- clip · function · L661-L663 — fn clip(line: &str) -> String
-- prefixed_lines · function · L666-L673 — fn prefixed_lines(prefix: &str, text: &str) -> Vec<String>
-- Launch · struct · L676-L686 — struct Launch
-- spec · function · L691-L701 — fn spec(&self, args: Vec<String>, working_dir: Option<&Path>) -> ProcessSpec
-- probe_arguments · function · L703-L705 — fn probe_arguments() -> Vec<String>
-- turn_arguments · function · L710-L729 — fn turn_arguments(&self, cd: Option<&str>, thread_id: Option<&str>) -> Vec<String>
-- RunKind · enum · L733-L737 — enum RunKind
-- Run · struct · L740-L769 — struct Run
-- new · function · L772-L790 — fn new(id: u64, kind: RunKind, correlation_id: &CorrelationId) -> Self
-- handle · function · L792-L794 — fn handle(&self) -> Option<Arc<dyn ProcessHandle>>
-- finished · function · L797-L799 — fn finished(&self) -> bool
-- tool_activity · function · L804-L826 — fn tool_activity(
-- Readiness · enum · L830-L836 — enum Readiness
-- State · struct · L839-L851 — struct State
-- Shared · struct · L855-L870 — struct Shared
-- output · function · L873-L875 — fn output(&self, stream: OutputStream, text: String)
-- update_run · function · L878-L886 — fn update_run(&self, run_id: u64, change: impl FnOnce(&mut Run))
-- spawn_run · function · L890-L938 — fn spawn_run(
-- start_probe · function · L941-L951 — fn start_probe(self: &Arc<Self>, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- probe_line · function · L954-L958 — fn probe_line(&self, run_id: u64, line: &str)
-- probe_exit · function · L961-L988 — fn probe_exit(&self, run_id: u64, exit: &ProcessExit)
-- turn_line · function · L991-L1055 — fn turn_line(self: &Arc<Self>, run_id: u64, stream: OutputStream, line: &str)
-- arm_watchdog · function · L1060-L1083 — fn arm_watchdog(self: &Arc<Self>, run_id: u64)
-- turn_exit · function · L1086-L1114 — fn turn_exit(&self, run_id: u64, exit: &ProcessExit)
-- wait_reported · function · L1119-L1125 — fn wait_reported(&self, run_id: u64)
-- turn_outcome · function · L1129-L1155 — fn turn_outcome(run: &Run, exit: &ProcessExit) -> TurnOutcome
-- exit_code_text · function · L1157-L1162 — fn exit_code_text(exit: &ProcessExit) -> String
-- RunObserver · struct · L1165-L1169 — struct RunObserver
-- on_output · function · L1172-L1177 — fn on_output(&self, stream: OutputStream, line: &str)
-- on_terminal_output · function · L1180-L1180 — fn on_terminal_output(&self, _bytes: &[u8]) {}
-- on_exit · function · L1182-L1187 — fn on_exit(&self, exit: &ProcessExit)
-- CodexSession · struct · L1190-L1192 — struct CodexSession
-- process_id · function · L1195-L1200 — fn process_id(&self) -> Option<ProcessId>
-- wait_ready · function · L1202-L1231 — fn wait_ready(
-- send · function · L1233-L1235 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- send_in · function · L1240-L1247 — fn send_in(
-- interrupt · function · L1253-L1255 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- stop · function · L1260-L1262 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
-- turn · function · L1267-L1345 — fn turn(
-- end_turn · function · L1348-L1379 — fn end_turn(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- end_session · function · L1382-L1411 — fn end_session(
-- drop · function · L1416-L1419 — fn drop(&mut self)
-- not_installed · function · L1422-L1433 — fn not_installed(message: String, correlation_id: &CorrelationId) -> CortexError
-- start_failed · function · L1435-L1443 — fn start_failed(message: String, remediation: &str, correlation_id: &CorrelationId) -> CortexError
-- send_failed · function · L1445-L1453 — fn send_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError
-- interrupt_failed · function · L1455-L1463 — fn interrupt_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError
-- lock · function · L1465-L1467 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- tests · module · L1470-L1470 — mod tests;
+- models · function · L282-L295 — fn models(&self) -> ModelSupport
+- health · function · L297-L303 — fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>
+- setup · function · L305-L323 — fn setup(&self) -> Option<RuntimeSetup>
+- start · function · L325-L378 — fn start(
+- start_terminal · function · L384-L417 — fn start_terminal(
+- model_arguments · function · L421-L442 — fn model_arguments(
+- skill_arguments · function · L446-L455 — fn skill_arguments(skills: &[SkillRef]) -> Vec<String>
+- toml_string · function · L458-L475 — fn toml_string(text: &str) -> String
+- is_exe · function · L477-L480 — fn is_exe(path: &Path) -> bool
+- locate · function · L484-L491 — fn locate(locator: &dyn ExecutableLocator) -> Option<PathBuf>
+- read_models · function · L498-L509 — fn read_models(outcome: &CommandOutcome) -> Vec<String>
+- read_sign_in · function · L511-L517 — fn read_sign_in(outcome: &CommandOutcome) -> SignIn
+- is_thread_id · function · L521-L527 — fn is_thread_id(id: &str) -> bool
+- Translated · enum · L531-L563 — enum Translated
+- translate · function · L565-L606 — fn translate(line: &str) -> Translated
+- plan_item · function · L609-L626 — fn plan_item(item: &Value) -> Translated
+- tool_item · function · L630-L678 — fn tool_item(item: &Value, completed: bool) -> Translated
+- status_outcome · function · L682-L688 — fn status_outcome(item: &Value) -> Option<bool>
+- command_outcome · function · L693-L699 — fn command_outcome(item: &Value) -> Option<bool>
+- failure_message · function · L703-L716 — fn failure_message(raw: Option<&str>) -> String
+- clip · function · L718-L720 — fn clip(line: &str) -> String
+- prefixed_lines · function · L723-L730 — fn prefixed_lines(prefix: &str, text: &str) -> Vec<String>
+- Launch · struct · L733-L743 — struct Launch
+- spec · function · L748-L758 — fn spec(&self, args: Vec<String>, working_dir: Option<&Path>) -> ProcessSpec
+- probe_arguments · function · L760-L762 — fn probe_arguments() -> Vec<String>
+- turn_arguments · function · L767-L786 — fn turn_arguments(&self, cd: Option<&str>, thread_id: Option<&str>) -> Vec<String>
+- RunKind · enum · L790-L794 — enum RunKind
+- Run · struct · L797-L826 — struct Run
+- new · function · L829-L847 — fn new(id: u64, kind: RunKind, correlation_id: &CorrelationId) -> Self
+- handle · function · L849-L851 — fn handle(&self) -> Option<Arc<dyn ProcessHandle>>
+- finished · function · L854-L856 — fn finished(&self) -> bool
+- tool_activity · function · L861-L890 — fn tool_activity(
+- Readiness · enum · L894-L900 — enum Readiness
+- State · struct · L903-L915 — struct State
+- Shared · struct · L919-L934 — struct Shared
+- output · function · L937-L939 — fn output(&self, stream: OutputStream, text: String)
+- update_run · function · L942-L950 — fn update_run(&self, run_id: u64, change: impl FnOnce(&mut Run))
+- spawn_run · function · L954-L1002 — fn spawn_run(
+- start_probe · function · L1005-L1015 — fn start_probe(self: &Arc<Self>, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- probe_line · function · L1018-L1022 — fn probe_line(&self, run_id: u64, line: &str)
+- probe_exit · function · L1025-L1052 — fn probe_exit(&self, run_id: u64, exit: &ProcessExit)
+- turn_line · function · L1055-L1124 — fn turn_line(self: &Arc<Self>, run_id: u64, stream: OutputStream, line: &str)
+- arm_watchdog · function · L1129-L1152 — fn arm_watchdog(self: &Arc<Self>, run_id: u64)
+- turn_exit · function · L1155-L1183 — fn turn_exit(&self, run_id: u64, exit: &ProcessExit)
+- wait_reported · function · L1188-L1194 — fn wait_reported(&self, run_id: u64)
+- turn_outcome · function · L1198-L1224 — fn turn_outcome(run: &Run, exit: &ProcessExit) -> TurnOutcome
+- exit_code_text · function · L1226-L1231 — fn exit_code_text(exit: &ProcessExit) -> String
+- RunObserver · struct · L1234-L1238 — struct RunObserver
+- on_output · function · L1241-L1246 — fn on_output(&self, stream: OutputStream, line: &str)
+- on_terminal_output · function · L1249-L1249 — fn on_terminal_output(&self, _bytes: &[u8]) {}
+- on_exit · function · L1251-L1256 — fn on_exit(&self, exit: &ProcessExit)
+- CodexSession · struct · L1259-L1261 — struct CodexSession
+- process_id · function · L1264-L1269 — fn process_id(&self) -> Option<ProcessId>
+- wait_ready · function · L1271-L1300 — fn wait_ready(
+- send · function · L1302-L1304 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- send_in · function · L1309-L1316 — fn send_in(
+- interrupt · function · L1322-L1324 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- stop · function · L1329-L1331 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- turn · function · L1336-L1414 — fn turn(
+- end_turn · function · L1417-L1448 — fn end_turn(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- end_session · function · L1451-L1480 — fn end_session(
+- drop · function · L1485-L1488 — fn drop(&mut self)
+- not_installed · function · L1491-L1502 — fn not_installed(message: String, correlation_id: &CorrelationId) -> CortexError
+- start_failed · function · L1504-L1512 — fn start_failed(message: String, remediation: &str, correlation_id: &CorrelationId) -> CortexError
+- send_failed · function · L1514-L1522 — fn send_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError
+- interrupt_failed · function · L1524-L1532 — fn interrupt_failed(reason: &str, correlation_id: &CorrelationId) -> CortexError
+- lock · function · L1534-L1536 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L1539-L1539 — mod tests;

@@ -25,12 +25,13 @@ Workspace members are listed in the root `Cargo.toml` (edition 2024, `rust-versi
 | `cortex-infrastructure` | `crates/cortex-infrastructure` | Port implementations: file storage with atomic writes, JSON-lines logger, in-memory event bus, Process Manager (Job Objects, ConPTY, orphan reconciliation), instance lock, directories, `config.json` loading, repositories, OAuth store, secrets, clock and ids. |
 | `cortex-runtime-claude-code`, `-codex`, `-opencode` | `crates/cortex-runtime-*` | One adapter per CLI. The only code that knows executables, flags and protocols. |
 | `cortex-mcp` | `crates/cortex-mcp` | MCP server over HTTP on `127.0.0.1` (std sockets, one thread per connection). Holds no state or business rule. |
+| `cortex-cli` | `crates/cortex-cli` | The `cortex` command an agent runs to see its peers, message them and hand work over ([ADR 0037](adr/0037-colaboracao-nativa-entre-agents.md)). Only `serde_json`; each subcommand is one MCP call with the session's own credential, and it decides nothing. Ships beside the app as `cortex.exe`. |
 | `cortex-bootstrap` | `crates/cortex-bootstrap` | Composition root. `start` / `start_with` wire every layer and return a `RunningCore`; `shutdown` drains and stops it. |
-| `cortex-desktop` | `apps/desktop/src-tauri` | Tauri 2 host. `CoreState` holds the Core, 28 `#[tauri::command]`s (listed in `main.rs`) map to `CortexApi` calls, and `events.rs` forwards a subset of Core events to the window as `cortex://event`. |
+| `cortex-desktop` | `apps/desktop/src-tauri` | Tauri 2 host. `CoreState` holds the Core, 71 `#[tauri::command]`s (listed in `main.rs`) map to `CortexApi` calls, and `events.rs` forwards a subset of Core events to the window as `cortex://event`. |
 | UI | `apps/desktop/ui` | React 19, TypeScript, Vite, Vitest. Talks to the host only through `src/api/tauriClient.ts`. Frameless window with its own title bar (`WindowControls.tsx`, `DesktopWindowProvider.tsx`). |
 
 Not part of the app or the Cargo workspace: `apps/landing` (public static site, separate `npm`
-project, [ADR 0007](adr/0007-landing-page.md)), `apps/commercial` (a Remotion video project) and
+project, [ADR 0007](adr/0007-landing-page.md)), `apps/commercial` (a HyperFrames video project) and
 `Cortex-layout/` (the visual reference the UI was built from).
 
 ### Layering rules
@@ -56,7 +57,7 @@ Enforced by `cargo test -p cortex-bootstrap --test architecture` (`tests/archite
 
 The UI has its own check (`apps/desktop/ui/src/test/architecture.test.ts`): only
 `api/tauriClient.ts` may import `@tauri-apps/api`, and no file may import from outside
-`apps/desktop/ui`. CI is limited to `.github/workflows/windows-installer.yml`, which runs on a `v*.*.*` tag or by hand on a Windows runner: UI `npm ci`, `npm run typecheck`, `npm test` and `npm run build`, then `cargo test --workspace --locked`, then the NSIS installer build, its SHA-256 and a workflow artifact. It does not run `cargo fmt` or `cargo clippy`, and nothing runs on pushes or pull requests.
+`apps/desktop/ui`. CI is in `.github/workflows/`. `checks.yml` runs on pull requests and on pushes to `main`: UI `npm ci`, `npm run typecheck`, `npm test` and `npm run build`, then `cargo test --workspace --locked`. `dependency-audit.yml` runs `cargo audit` and `npm audit`. `windows-installer.yml` builds the NSIS installer on a `v*.*.*` tag or by hand. None of them runs `cargo fmt` or `cargo clippy`.
 
 ## 3. Surfaces and boundaries
 
@@ -69,14 +70,17 @@ have no console). Closing the window runs `RunningCore::shutdown`. Desktop calls
 
 **MCP server.** It runs inside the desktop process, started by the composition root after the
 Core is `READY`; it exists only while the app is open. Each connection carries one request, and
-the 32 tools (catalog in `crates/cortex-mcp/src/tools.rs`) cover projects, runtimes, agents,
+the 37 tools (catalog in `crates/cortex-mcp/src/tools.rs`) cover projects, runtimes, agents,
 messages, events, objectives, tasks, plan proposals ([ADR 0031](adr/0031-proposta-de-plano-aprovada-pelo-usuario.md): a planner's DAG is stored apart and only the user's approval creates the objective), skills and the message bus between agents. Every request is
 authenticated through `CortexApi::authenticate`; the permission policy (`BasicPermissions`) lets
 the user and authorized OAuth clients do what the desktop can, and lets an agent (Session
 credential) read and use the message bus (`post_message`, `ack_message`;
-[ADR 0025](adr/0025-message-bus-de-agentes.md)), nothing else. An agent with the Orchestrator role
+[ADR 0025](adr/0025-message-bus-de-agentes.md)) and, through the `cortex` command, see its peers and
+delegate (`list_peers`, `delegate_task`, `get_delegation`;
+[ADR 0037](adr/0037-colaboracao-nativa-entre-agents.md)), nothing else. An agent with the Orchestrator role
 ([ADR 0035](adr/0035-papel-orquestrador-e-pausa-de-agent.md)) may also `create_agent`, `update_agent` and
-`start_agent` for the Workers of its own project, and nothing more. If the
+`start_agent` for the Workers of its own project, and nothing more. Turning collaboration on or
+off is the window's alone: no MCP tool does it. If the
 port or the token record fails, the Core logs `mcp.start_failed` and runs without MCP. Details and
 threat model: [ADR 0008](adr/0008-mcp-server.md), [ADR 0010](adr/0010-mcp-acesso-remoto-oauth.md).
 
@@ -109,7 +113,12 @@ machines in `session.rs` and `process.rs`.
   created and leaves the Agent `FAILED` with the cause in `last_failure`. Starting an Agent that is
   `STARTING`, `READY` or `BUSY` returns it unchanged.
 - **Stop**: `STOPPING`, the runtime is asked to end, the whole process tree is ended after a grace
-  period (5 s for Claude Code and OpenCode), then `STOPPED`. Idempotent.
+  period (5 s for Claude Code and OpenCode), then `STOPPED`. Idempotent. It never says `STOPPED`
+  over a process it could not end: the Agent is `CRASHED` with the cause, also when the stop cut a
+  start short. A stop that waits for that start gives up after 30 s (`runtime.stop_timed_out`); the
+  Session and its slot stay taken until the start ends, and a new start is refused until then.
+- **Adapter defects**: a runtime adapter that panics while a Session starts or ends fails like one
+  that returns an error (`runtime.adapter_panicked`), so the Session and its slot are released.
 - **Restart**: stop plus start under one correlation id, with a new Session and process. The slot
   is not held between the halves, so it can fail with `resource.limit_reached`.
 - **Pause / Resume**: `pause_agent` claims the Session atomically with the state change (`READY → PAUSED`, only with no turn or attempt running; a terminal Agent is refused), so a console input cannot start a turn on a paused Agent. `resume_agent` is `PAUSED → READY`. Both are idempotent and desktop-only. Stop and Restart work from `PAUSED`.
@@ -137,13 +146,16 @@ its output continuously and a waiter observes the exit. Runtimes inherit Cortex'
 | `claude-code` | persistent, `claude.exe -p` over stream-json pipes | `structured` or `terminal` | Structured mode denies anything that would need approval. Terminal mode runs the CLI's own TUI in a ConPTY; it has no `send`, interrupt or Tasks. |
 | `codex` | per turn: one `codex exec` per input | `structured` or `terminal` | Structured: readiness is `codex login status`; runs with a read-only sandbox. Terminal: `codex --no-daemon`, the CLI's own TUI in a ConPTY, with its own sandbox and approval prompts. |
 | `opencode` | persistent, `opencode acp` | `structured` or `terminal` | Structured: the adapter denies anything that would need approval. Terminal: the CLI's own TUI in a ConPTY (OpenCode 2 with `--standalone`), with edits, commands and web fetches set to ask you in the terminal. |
+| `kilo` | per turn: one `kilo run --format json` per input | `structured` or `terminal` | Structured: the rules in `KILO_CONFIG_CONTENT` make edits, commands and web fetches ask, which a run cannot, so they are denied. Terminal: `kilo`, its own TUI, in a ConPTY with the same rules asking you; YOLO adds `--auto` (ADR 0052). |
+| `cursor` | per turn: one `agent -p --trust --mode ask` per input | `structured` or `terminal` | Structured: ask mode, read-only. Terminal: `agent --trust`, its own TUI, in a ConPTY with its own prompts; YOLO adds `--force` (ADR 0052). |
+| `antigravity` | per turn: one `agy -p` over stream-json per input | `structured` or `terminal` | Structured: session `--settings` deny writes and soft-deny what needs a review. Terminal: `agy`, its own TUI, in a ConPTY with `toolPermission: request-review` for the session; YOLO uses `--dangerously-skip-permissions` instead (ADR 0052). |
 
 **Orchestrator role** ([ADR 0035](adr/0035-papel-orquestrador-e-pausa-de-agent.md)). An Agent has a `role`, `worker`
 (default) or `orchestrator`, persisted in `agents.json` (omitted for a Worker, so existing files do not change). It is
 enforced in four independent places, none of them a prompt: the permission policy (`CallerKind::Orchestrator`), the
 Core's answer to every tool request of its session (`orchestrator_answer`: Cortex tools allowed, everything else denied
 at once, outside Automatic Decisions and the user), the runtime adapter (`orchestrator_role` capability; Claude Code
-starts it with `--tools ""` and `--strict-mcp-config`), and the dispatcher, which never offers it a Task. The start is
+starts it with `--tools ""` and `--strict-mcp-config`, Kilo as an inline agent with no tool but Cortex's, Cursor and Antigravity in a folder of Cortex's per session, ADR 0052), and the dispatcher, which never offers it a Task. The start is
 refused (`runtime.capability_missing`, `agent.orchestrator_needs_structured`, `mcp.disabled`) instead of running it as a
 Worker. Only Claude Code declares the capability today.
 
@@ -292,6 +304,15 @@ settings of `apps/desktop/src-tauri/tauri.conf.json`. Versioning, the build, sig
 validation and the release list are in [release.md](release.md). On Windows the window is
 frameless (`tauri.windows.conf.json`); the title bar is drawn by the UI
 (`components/WindowControls.tsx`, `state/DesktopWindowProvider.tsx`).
+
+Collaboration ([ADR 0037](adr/0037-colaboracao-nativa-entre-agents.md)) needs the `cortex` command
+(`crates/cortex-cli`) in the same folder as the app. `Start.bat` builds both. `npm run installer` builds
+`cortex-cli` in release and stages it as a Tauri sidecar (`scripts/stage-cli.mjs` copies it to
+`src-tauri/binaries/cortex-<target triple>.exe`, which is git-ignored), and
+`src-tauri/tauri.installer.conf.json` (`bundle.externalBin`) is applied only to that build, so the
+installer puts `cortex.exe` beside `cortex-desktop.exe` while `cargo build` and `tauri dev` never need
+the staged file. A bare `cargo build -p cortex-desktop` does not build the command; turning
+collaboration on then fails with `collaboration.cli_missing`.
 
 ## 9. Where to read more
 

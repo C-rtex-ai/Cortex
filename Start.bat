@@ -22,7 +22,7 @@ call npm run build || goto :fail
 popd
 
 echo [2/3] Host Tauri (cortex-desktop, %PROFILE%)...
-cargo build -p cortex-desktop %CARGO_FLAGS% || goto :fail
+cargo build -p cortex-desktop -p cortex-cli %CARGO_FLAGS% || goto :fail
 
 echo [3/3] Iniciando o Cortex...
 rem Descomente para isolar os dados (o padrao e %LOCALAPPDATA%\Cortex):

@@ -6,6 +6,7 @@ use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{AgentId, CorrelationId, ProjectId, RuntimeId};
 use cortex_domain::name::DisplayName;
 use cortex_domain::runtime::{AgentRuntime, ORCHESTRATOR_ROLE, capability_missing};
+use cortex_domain::task::TaskState;
 
 use cortex_domain::permission::Action;
 
@@ -39,6 +40,41 @@ pub struct UpdateAgentRequest {
 }
 
 impl CortexApi {
+    /// Plan first (ADR 0055, WIT-58): an Orchestrator creates or starts a
+    /// worker only for a Task that waits in a stored plan. The plan is read
+    /// back from the store, never from what the caller says, so a plan that
+    /// could not be written (or is gone) refuses the agent.
+    pub(crate) fn ensure_planned(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let waits =
+            self.orchestrator
+                .list(correlation_id)?
+                .iter()
+                .any(|objective| {
+                    objective.project_id() == project_id
+                        && objective.tasks().iter().any(|task| {
+                            matches!(task.status(), TaskState::Created | TaskState::Ready)
+                        })
+                });
+        if waits {
+            return Ok(());
+        }
+        Err(CortexError::new(
+            "orchestrator.plan_first",
+            ErrorCategory::User,
+            "An orchestrator creates or starts a worker only for a task that waits, and no task \
+             of this project waits",
+            correlation_id,
+        )
+        .with_remediation(
+            "Plan the work first: create_objective with its tasks, then create or start a worker \
+             only for the tasks no existing agent can take.",
+        ))
+    }
+
     /// Creates the Agent in `CREATED`; nothing is started.
     pub fn create_agent(&self, request: CreateAgentRequest) -> Result<Agent, CortexError> {
         self.create_agent_as(&CallContext::DESKTOP, request)
@@ -62,6 +98,7 @@ impl CortexApi {
                     // Another project reads as not found (SEC-001).
                     return Err(project_not_found(&request.project_id, correlation_id));
                 }
+                self.ensure_planned(&request.project_id, correlation_id)?;
             }
             let display_name =
                 DisplayName::parse(&request.display_name, "display_name", correlation_id)?;
@@ -879,6 +916,48 @@ mod tests {
         let conductor = fixture.orchestrator();
         let context = fixture.caller_of(&conductor);
         let project_id = conductor.project_id().clone();
+        // No worker before a plan (ADR 0055): nothing waits yet.
+        let early = fixture
+            .api
+            .create_agent_as(&context, valid_request("Builder", &project_id))
+            .unwrap_err();
+        assert_eq!(early.code(), "orchestrator.plan_first");
+        // The Orchestrator plans the work as tasks of its own project.
+        let task = crate::orchestration::CreateTaskRequest {
+            key: "build".to_owned(),
+            title: "Build it".to_owned(),
+            description: "Build the page.".to_owned(),
+            task_type: None,
+            priority: None,
+            depends_on: Vec::new(),
+            assigned_agent_id: None,
+            requirements: Vec::new(),
+            outputs: Vec::new(),
+            paths: vec!["src/page.rs".to_owned()],
+            timeout_secs: None,
+            max_retries: None,
+            model: None,
+        };
+        let plan = |project_id: &ProjectId| crate::orchestration::CreateObjectiveRequest {
+            project_id: project_id.clone(),
+            title: "Page".to_owned(),
+            tasks: vec![task.clone()],
+        };
+        let other = fixture.api.create_project("Other", &fixture.root).unwrap();
+        assert_eq!(
+            fixture
+                .api
+                .create_objective_as(&context, plan(other.project_id()))
+                .unwrap_err()
+                .code(),
+            "project.not_found",
+            "another project reads as absent"
+        );
+        let planned = fixture
+            .api
+            .create_objective_as(&context, plan(&project_id))
+            .unwrap();
+        assert_eq!(planned.tasks.len(), 1);
 
         let created = fixture
             .api
@@ -924,6 +1003,97 @@ mod tests {
             }),
             "the grant is recorded"
         );
+    }
+
+    #[test]
+    fn an_orchestrator_starts_no_worker_before_a_stored_plan() {
+        let fixture = Fixture::orchestrating(true);
+        let conductor = fixture.orchestrator();
+        let context = fixture.caller_of(&conductor);
+        // A worker the person made: still not the Orchestrator's to start
+        // before a plan with a waiting task is stored (WIT-58).
+        let worker = fixture.agent_on(RUNTIME);
+        let early = fixture
+            .api
+            .start_agent_as(&context, worker.agent_id())
+            .unwrap_err();
+        assert_eq!(early.code(), "orchestrator.plan_first");
+        assert_eq!(
+            fixture.api.get_agent(worker.agent_id()).unwrap().state(),
+            State::Created
+        );
+        let planned = fixture
+            .api
+            .create_objective_as(
+                &context,
+                crate::orchestration::CreateObjectiveRequest {
+                    project_id: conductor.project_id().clone(),
+                    title: "Page".to_owned(),
+                    tasks: vec![crate::orchestration::CreateTaskRequest {
+                        key: "build".to_owned(),
+                        title: "Build it".to_owned(),
+                        description: "Build the page.".to_owned(),
+                        task_type: None,
+                        priority: None,
+                        depends_on: Vec::new(),
+                        assigned_agent_id: None,
+                        requirements: Vec::new(),
+                        outputs: Vec::new(),
+                        paths: Vec::new(),
+                        timeout_secs: None,
+                        max_retries: None,
+                        model: None,
+                    }],
+                },
+            )
+            .unwrap();
+        // What the gate reads is the stored plan, not the answer above.
+        let stored = fixture
+            .api
+            .get_task(planned.tasks[0].task.task_id())
+            .unwrap();
+        assert_eq!(stored.task.title(), "Build it");
+        let started = fixture
+            .api
+            .start_agent_as(&context, worker.agent_id())
+            .unwrap();
+        assert_eq!(started.state(), State::Ready);
+    }
+
+    /// The 2026-12-01 run: the orchestrator planned "inspect the project and
+    /// read the skills" as a task. Research is its own job (WIT-58).
+    #[test]
+    fn an_orchestrator_may_not_hand_research_to_a_worker() {
+        let fixture = Fixture::orchestrating(true);
+        let conductor = fixture.orchestrator();
+        let context = fixture.caller_of(&conductor);
+        let error = fixture
+            .api
+            .create_objective_as(
+                &context,
+                crate::orchestration::CreateObjectiveRequest {
+                    project_id: conductor.project_id().clone(),
+                    title: "Landing".to_owned(),
+                    tasks: vec![crate::orchestration::CreateTaskRequest {
+                        key: "inspect".to_owned(),
+                        title: "Inspect the project and read the skills".to_owned(),
+                        description: "Read everything.".to_owned(),
+                        task_type: Some("analysis".to_owned()),
+                        priority: None,
+                        depends_on: Vec::new(),
+                        assigned_agent_id: None,
+                        requirements: Vec::new(),
+                        outputs: Vec::new(),
+                        paths: Vec::new(),
+                        timeout_secs: None,
+                        max_retries: None,
+                        model: None,
+                    }],
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "orchestrator.research_yourself");
+        assert!(fixture.api.list_objectives().unwrap().is_empty());
     }
 
     #[test]

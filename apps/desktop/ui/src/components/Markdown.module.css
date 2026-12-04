@@ -1,0 +1,110 @@
+/* Agent text as Markdown, at the size of the chat around it. */
+.markdown {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.markdown :where(p, h3, h4, h5, h6, ul, ol, pre, blockquote, hr, .table) {
+  margin: 6px 0 0;
+}
+
+.markdown :where(h3, h4, h5, h6) {
+  margin-top: 10px;
+  font-size: 1em;
+  font-weight: 600;
+}
+
+.markdown :where(p, h3, h4, h5, h6, ul, ol, pre, blockquote, hr, .table):first-child {
+  margin-top: 0;
+}
+
+.markdown h3 {
+  font-size: 1.17em;
+}
+
+.markdown h4 {
+  font-size: 1.08em;
+}
+
+/* The spacing inside a line is the agent's. */
+.markdown :where(p, li, th, td) {
+  white-space: pre-wrap;
+}
+
+.markdown :where(ul, ol) {
+  padding-left: 20px;
+}
+
+.markdown li :where(ul, ol) {
+  margin-top: 2px;
+}
+
+.markdown li + li {
+  margin-top: 2px;
+}
+
+.task {
+  list-style: none;
+}
+
+.task input {
+  margin: 0 6px 0 -18px;
+  vertical-align: -2px;
+}
+
+.markdown pre {
+  padding: 6px 8px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: normal;
+}
+
+.markdown code {
+  padding: 0 3px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+.markdown blockquote {
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+/* A wide table scrolls inside its message instead of squeezing its words apart. */
+.table {
+  overflow-x: auto;
+  overflow-wrap: normal;
+}
+
+.table table {
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.address {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}

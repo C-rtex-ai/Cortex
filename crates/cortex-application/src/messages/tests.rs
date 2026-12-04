@@ -46,6 +46,8 @@ fn status(project_id: &ProjectId, reader: &Agent, body: &str) -> PostMessageRequ
             agent_id: reader.agent_id().clone(),
         },
         kind: MessageKind::Status,
+        topic: Default::default(),
+        task_id: None,
         action: None,
         body: body.to_owned(),
         reply_to: None,
@@ -592,6 +594,47 @@ fn a_repeated_dedupe_key_stores_and_publishes_the_message_once() {
     assert_eq!(events(&fixture, event_types::MESSAGE_SENT).len(), 1);
 }
 
+/// WIT-57, robustness: a sender that repeats one message from many threads at
+/// once (a retry storm after a timeout) still stores and publishes it once,
+/// and every caller gets that one message back.
+#[test]
+fn a_dedupe_key_repeated_by_concurrent_posts_stores_the_message_once() {
+    const POSTERS: usize = 16;
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    let a = fixture.agent_on(TURN_RUNTIME);
+    let b = fixture.agent_on(TURN_RUNTIME);
+    let once = || PostMessageRequest {
+        dedupe_key: Some("retry-storm".to_owned()),
+        ..status(project.project_id(), &b, "deploy finished")
+    };
+
+    let posted: Vec<Posted> = thread::scope(|scope| {
+        let posters: Vec<_> = (0..POSTERS)
+            .map(|_| scope.spawn(|| fixture.api.post_message_as(&as_agent(&a), once())))
+            .collect();
+        posters
+            .into_iter()
+            .map(|poster| poster.join().expect("no poster panics").unwrap())
+            .collect()
+    });
+
+    let sent: Vec<&Message> = posted
+        .iter()
+        .filter_map(|outcome| match outcome {
+            Posted::Sent(message) => Some(message),
+            Posted::Duplicate(_) => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 1, "exactly one post stores the message");
+    let id = sent[0].message_id();
+    assert!(posted.iter().all(|outcome| match outcome {
+        Posted::Sent(message) | Posted::Duplicate(message) => message.message_id() == id,
+    }));
+    assert_eq!(inbox(&fixture, &b), ["deploy finished"]);
+    assert_eq!(events(&fixture, event_types::MESSAGE_SENT).len(), 1);
+}
+
 #[test]
 fn an_oversized_body_is_refused_and_a_stored_body_is_redacted() {
     let fixture = Fixture::with_mcp();
@@ -851,5 +894,296 @@ fn an_orchestrator_receives_and_answers_messages_and_a_request_is_judged_by_the_
         fixture
             .api
             .post_message_as(&as_conductor, request(&worker, "list_tasks")),
+    );
+}
+
+// --- Collaboration: topics, Tasks and the coordinator (WIT-55) ---------------
+
+/// `request` about `task_id`, with `topic`.
+fn about(
+    mut request: PostMessageRequest,
+    topic: Topic,
+    task_id: Option<&TaskId>,
+) -> PostMessageRequest {
+    request.topic = topic;
+    request.task_id = task_id.cloned();
+    request
+}
+
+#[test]
+fn two_agents_share_a_finding_a_blocker_and_a_result_about_a_task_without_touching_it() {
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    let worker = fixture.agent_on(TURN_RUNTIME);
+    let helper = fixture.agent_on(TURN_RUNTIME);
+    let (_, task_id, _) = running_objective(&fixture, &worker);
+
+    let finding = sent(fixture.api.post_message_as(
+        &as_agent(&worker),
+        about(
+            status(
+                project.project_id(),
+                &helper,
+                "the parser lives in src/parse.rs",
+            ),
+            Topic::Finding,
+            Some(&task_id),
+        ),
+    ));
+    let mut ask = about(
+        status(
+            project.project_id(),
+            &helper,
+            "the fixture is missing; can you add it?",
+        ),
+        Topic::Help,
+        Some(&task_id),
+    );
+    ask.kind = MessageKind::Request;
+    ask.dedupe_key = Some("help:fixture".to_owned());
+    let help = sent(fixture.api.post_message_as(&as_agent(&worker), ask.clone()));
+    let blocker = sent(fixture.api.post_message_as(
+        &as_agent(&worker),
+        about(
+            status(
+                project.project_id(),
+                &helper,
+                "blocked until the fixture exists",
+            ),
+            Topic::Blocker,
+            Some(&task_id),
+        ),
+    ));
+
+    // Asking again is the same request: no second message, no second fact.
+    match fixture
+        .api
+        .post_message_as(&as_agent(&worker), ask)
+        .unwrap()
+    {
+        Posted::Duplicate(again) => assert_eq!(again.message_id(), help.message_id()),
+        Posted::Sent(again) => panic!("{} was sent twice", again.message_id()),
+    }
+    let inbox_of_helper = fixture
+        .api
+        .read_messages_as(&as_agent(&helper), ReadMessagesRequest::default())
+        .unwrap()
+        .messages;
+    let seen: Vec<_> = inbox_of_helper
+        .iter()
+        .map(|message| (message.topic(), message.task_id().cloned(), message.kind()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (Topic::Finding, Some(task_id.clone()), MessageKind::Status),
+            (Topic::Help, Some(task_id.clone()), MessageKind::Request),
+            (Topic::Blocker, Some(task_id.clone()), MessageKind::Status),
+        ]
+    );
+
+    // The helper answers the request with a result, in the same conversation.
+    let mut answer = about(
+        status(project.project_id(), &worker, "added tests/fixture.json"),
+        Topic::Result,
+        Some(&task_id),
+    );
+    answer.kind = MessageKind::Response;
+    answer.reply_to = Some(help.message_id().clone());
+    let result = sent(fixture.api.post_message_as(&as_agent(&helper), answer));
+    assert_eq!(result.correlation_id(), help.correlation_id());
+    assert_eq!(inbox(&fixture, &worker), ["added tests/fixture.json"]);
+
+    // Nothing of it changed the Task: a blocker informs, a result completes nothing.
+    assert_eq!(
+        fixture.api.get_task(&task_id).unwrap().task.status(),
+        TaskState::Running
+    );
+    let facts = events(&fixture, event_types::MESSAGE_SENT);
+    assert_eq!(facts.len(), 4, "the duplicate published nothing");
+    let topics: Vec<_> = facts
+        .iter()
+        .map(|fact| fact.payload["topic"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(topics, ["finding", "help", "blocker", "result"]);
+    assert!(
+        facts
+            .iter()
+            .all(|fact| fact.payload["task_id"] == task_id.as_str()
+                && fact.payload.get("body").is_none())
+    );
+    assert!(finding.sequence() < blocker.sequence());
+}
+
+#[test]
+fn a_task_named_by_a_message_must_be_of_its_channel_and_a_bad_topic_is_refused_visibly() {
+    let other_root = std::env::temp_dir().join("Cortex Fixture other topics");
+    let fixture = Fixture::with_directories(std::slice::from_ref(&other_root));
+    let project = fixture.project();
+    let other = fixture.api.create_project("Other", &other_root).unwrap();
+    let worker = fixture.agent_on(TURN_RUNTIME);
+    let peer = fixture.agent_on(TURN_RUNTIME);
+    let (objective_id, task_id, _) = running_objective(&fixture, &worker);
+    let first_task = |project_id: &ProjectId, key: &str| {
+        fixture
+            .api
+            .create_objective(CreateObjectiveRequest {
+                project_id: project_id.clone(),
+                title: format!("Objective {key}"),
+                tasks: vec![task(key)],
+            })
+            .unwrap()
+            .tasks[0]
+            .task
+            .task_id()
+            .clone()
+    };
+    let waiting = first_task(project.project_id(), "later");
+    let elsewhere = first_task(other.project_id(), "theirs");
+
+    let to_peer = |task: &TaskId| {
+        about(
+            status(project.project_id(), &peer, "about this"),
+            Topic::Finding,
+            Some(task),
+        )
+    };
+    assert_eq!(
+        refused(
+            fixture
+                .api
+                .post_message_as(&as_agent(&worker), to_peer(&elsewhere))
+        ),
+        "task.not_found",
+        "a Task of another project is not told apart from none"
+    );
+    assert_eq!(
+        refused(fixture.api.post_message_as(
+            &as_agent(&worker),
+            to_peer(&TaskId::from_string("no-such-task"))
+        )),
+        "task.not_found"
+    );
+    // The project's channel admits any Task of the project.
+    sent(
+        fixture
+            .api
+            .post_message_as(&as_agent(&worker), to_peer(&waiting)),
+    );
+    // An Objective's channel only its own Tasks.
+    let in_objective = |task: &TaskId| PostMessageRequest {
+        objective_id: Some(objective_id.clone()),
+        ..about(
+            status(project.project_id(), &worker, "note to self"),
+            Topic::Decision,
+            Some(task),
+        )
+    };
+    assert_eq!(
+        refused(
+            fixture
+                .api
+                .post_message_as(&as_agent(&worker), in_objective(&waiting))
+        ),
+        "task.not_found"
+    );
+    sent(
+        fixture
+            .api
+            .post_message_as(&as_agent(&worker), in_objective(&task_id)),
+    );
+
+    let mut result_as_request = about(
+        status(project.project_id(), &peer, "done?"),
+        Topic::Result,
+        None,
+    );
+    result_as_request.kind = MessageKind::Request;
+    assert_eq!(
+        refused(
+            fixture
+                .api
+                .post_message_as(&as_agent(&worker), result_as_request)
+        ),
+        "message.invalid_topic"
+    );
+    let rejected = events(&fixture, event_types::MESSAGE_REJECTED);
+    let reasons: Vec<_> = rejected
+        .iter()
+        .map(|fact| fact.payload["reason"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "task.not_found",
+            "task.not_found",
+            "task.not_found",
+            "message.invalid_topic"
+        ],
+        "every refusal is observable"
+    );
+    assert_eq!(rejected[3].payload["topic"], "result");
+    assert_eq!(inbox(&fixture, &peer), ["about this"]);
+}
+
+#[test]
+fn the_coordinator_is_the_projects_one_orchestrator_and_none_or_two_are_refused() {
+    let fixture = Fixture::orchestrating(true);
+    let project = fixture.project();
+    let worker = agent_in(&fixture, &project, "Worker");
+    let to_coordinator = |body: &str| PostMessageRequest {
+        recipient: Recipient::Coordinator,
+        kind: MessageKind::Request,
+        ..about(
+            status(project.project_id(), &worker, body),
+            Topic::Help,
+            None,
+        )
+    };
+
+    assert_eq!(
+        refused(
+            fixture
+                .api
+                .post_message_as(&as_agent(&worker), to_coordinator("anyone?"))
+        ),
+        "message.no_coordinator"
+    );
+
+    let conductor = fixture.orchestrator();
+    let asked = sent(
+        fixture
+            .api
+            .post_message_as(&as_agent(&worker), to_coordinator("which module first?")),
+    );
+    assert_eq!(asked.reader(), conductor.agent_id());
+    assert_eq!(asked.recipient(), &Recipient::Coordinator);
+    assert_eq!(
+        read(
+            &fixture,
+            &as_orchestrator(&conductor),
+            ReadMessagesRequest::default()
+        ),
+        ["which module first?"]
+    );
+
+    fixture
+        .api
+        .create_agent(CreateAgentRequest {
+            display_name: "Second conductor".to_owned(),
+            project_id: project.project_id().clone(),
+            runtime_id: crate::fixture::ORCHESTRATOR_RUNTIME.to_owned(),
+            config: BTreeMap::new(),
+            interaction: InteractionMode::Structured,
+            role: cortex_domain::agent::AgentRole::Orchestrator,
+        })
+        .unwrap();
+    assert_eq!(
+        refused(
+            fixture
+                .api
+                .post_message_as(&as_agent(&worker), to_coordinator("and now?"))
+        ),
+        "message.coordinator_ambiguous"
     );
 }

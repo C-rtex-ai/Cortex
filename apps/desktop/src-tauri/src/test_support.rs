@@ -43,7 +43,7 @@ impl Harness {
         fs::create_dir_all(&data_dir).unwrap();
         fs::write(data_dir.join("config.json"), config.to_string()).unwrap();
         let core = Arc::new(
-            cortex_bootstrap::start(BootOptions {
+            cortex_bootstrap::start_isolated(BootOptions {
                 data_dir: Some(data_dir),
             })
             .unwrap(),
@@ -100,12 +100,14 @@ impl Harness {
         self.root.path().join("Cortex Data")
     }
 
-    /// A workspace next to the Harness's, with the MCP server off.
+    /// A folder next to the Harness's, whose `.cortex` folder is a workspace
+    /// with the MCP server off.
     pub fn other_workspace(&self, name: &str) -> PathBuf {
         let dir = self.root.path().join(name);
-        fs::create_dir_all(&dir).unwrap();
+        let data_dir = dir.join(".cortex");
+        fs::create_dir_all(&data_dir).unwrap();
         fs::write(
-            dir.join("config.json"),
+            data_dir.join("config.json"),
             r#"{"schema_version": 1, "mcp": {"enabled": false}}"#,
         )
         .unwrap();

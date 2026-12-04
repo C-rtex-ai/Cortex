@@ -120,32 +120,16 @@ describe("plainError", () => {
     }
   });
 
-  it("explains collaboration problems without a config key or a file name, and with a way forward", () => {
-    const off = plainError({
-      code: "collaboration.mcp_off",
-      category: "user",
-      message: "Collaboration needs the Cortex MCP server, which is off",
-      remediation: "Turn the MCP server on in Cortex's config (mcp.enabled) and restart Cortex.",
+  it("explains what a project and its instruction files refuse, and sends the person to Look again", () => {
+    const technical = { message: "`x` DRAINING", remediation: "`y` DRAINING" };
+    expect(plainError({ code: "project.in_use", ...technical })).toMatchObject({
+      title: "This project still has agents.",
+      next: "Remove its agents first, then remove the project.",
     });
-    expect(off.title).toBe("Collaboration needs the Cortex MCP server, which is off");
-    expect(off.next).not.toMatch(/mcp\.enabled/);
-    expect(isPlainText(off.next)).toBe(true);
-    expect(off.fix).toEqual({ id: "open-mcp", label: "Open the MCP page" });
-    expect(off.warning).toBe(true);
-
-    const missing = plainError({
-      code: "collaboration.cli_missing",
-      category: "integration",
-      message: "The cortex.exe command is not next to the app",
-      remediation: "Reinstall Cortex, or build the `cortex` command (cargo build -p cortex-cli) next to the app.",
-    });
-    expect(missing.title).toBe("The cortex command is missing from this install.");
-    expect(missing.next).toBe("Reinstall Cortex, then turn collaboration on again.");
-  });
-
-  it("says in words why the collaboration command and its skill were allowed without asking", () => {
-    expect(plainApprovalReason("approval.cortex_cli")).toBe("Runs the cortex command of collaboration");
-    expect(plainApprovalReason("approval.cortex_skill")).toBe("Reads the collaboration skill");
+    expect(plainError({ code: "project.unreadable_root", ...technical }).title).toBe("Cortex cannot read that folder.");
+    for (const code of ["instruction.changed_since_listed", "instruction.unavailable", "instruction.not_found"]) {
+      expect(plainError({ code, ...technical }).next, code).toMatch(/Look again/);
+    }
   });
 
   it("covers the failures a new developer meets first", () => {
@@ -188,6 +172,8 @@ describe("plainApprovalReason and plainHookOutcome", () => {
   it("says why a permission is risky in words, and never prints a rule code", () => {
     expect(plainApprovalReason("approval.shell_command")).toBe("Runs a shell command");
     expect(plainApprovalReason("approval.something_new")).toBe("A safety rule applies");
+    expect(plainApprovalReason("approval.protected_path")).toContain("decides what runs");
+    expect(plainApprovalReason("approval.secret_file")).toContain("credentials");
   });
 
   it("says what a failed hook run did in words", () => {

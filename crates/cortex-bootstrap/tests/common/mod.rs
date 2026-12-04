@@ -41,3 +41,59 @@ pub fn seed_project(data_dir: &Path, project_dir: &Path, verification: Value) {
         fs::write(projects, record.to_string()).unwrap();
     }
 }
+
+/// The `cortex` command of collaboration (WIT-22), built once for the run, in
+/// the folder the Core looks for it in: the one above this test binary's
+/// `deps`.
+#[allow(dead_code)]
+pub fn cortex_command() -> &'static Path {
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::sync::OnceLock;
+
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+        let mut build = Command::new(cargo);
+        build.args(["build", "--quiet", "-p", "cortex-cli"]);
+        if !cfg!(debug_assertions) {
+            build.arg("--release");
+        }
+        let status = build.status().expect("cargo runs");
+        assert!(status.success(), "the cortex command builds");
+        let profile = if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        };
+        let deps = std::env::current_exe().unwrap();
+        // The test binary is not always in `<profile>/deps` (CI puts it under `build/`),
+        // so find the profile folder by name.
+        let folder = deps
+            .ancestors()
+            .find(|p| p.file_name() == Some(std::ffi::OsStr::new(profile)))
+            .unwrap()
+            .to_path_buf();
+        let name = if cfg!(windows) {
+            "cortex.exe"
+        } else {
+            "cortex"
+        };
+        let path = folder.join(name);
+        assert!(path.is_file(), "{} was built", path.display());
+        // The app looks for `cortex` beside the running binary, or beside `deps`
+        // when it runs from there. CI runs the test from `build/<crate>/out`, so
+        // put a copy where the app looks.
+        let exe_dir = deps.parent().unwrap();
+        let beside = if exe_dir.file_name() == Some(std::ffi::OsStr::new("deps")) {
+            exe_dir.parent().unwrap()
+        } else {
+            exe_dir
+        };
+        let placed = beside.join(name);
+        if beside != folder {
+            std::fs::copy(&path, &placed).expect("cortex is copied beside the test");
+        }
+        placed
+    })
+}

@@ -251,6 +251,41 @@ fn an_objective_runs_on_an_existing_agent_and_ends_with_the_turn_result() {
     );
 }
 
+/// WIT-30: the Task is the first line of the Agent's feed, from the Task,
+/// and the end of its turn follows what it caused.
+#[test]
+fn a_dispatched_task_is_a_feed_message_from_the_task_ahead_of_its_turn() {
+    use cortex_domain::process::OutputStream;
+
+    let fixture = Fixture::new();
+    let agent = ready_agent(&fixture, TURN_RUNTIME, FakeTurns::Complete);
+
+    let created = objective(&fixture, vec![task("a", &[])]);
+    let id = task_id(&created, 0);
+    wait_status(&fixture, &id, TaskState::Completed);
+
+    let lines = fixture
+        .api
+        .agent_output(agent.agent_id(), None)
+        .unwrap()
+        .lines;
+    let streams: Vec<_> = lines.iter().map(|line| line.stream).collect();
+    assert_eq!(
+        streams,
+        [OutputStream::Event, OutputStream::Stdout, OutputStream::Event]
+    );
+    let message: serde_json::Value = serde_json::from_str(&lines[0].text).unwrap();
+    assert_eq!(message["kind"], "message");
+    assert_eq!(
+        message["from"],
+        serde_json::json!({"type": "task", "task_id": id.as_str(), "title": "Task a"})
+    );
+    assert!(message["text"].as_str().unwrap().contains("Do a."));
+    let turn: serde_json::Value = serde_json::from_str(&lines[2].text).unwrap();
+    assert_eq!(turn["kind"], "turn");
+    assert_eq!(turn["outcome"], "completed");
+}
+
 #[test]
 fn dependents_wait_for_their_dependency_then_run_in_parallel_on_two_agents() {
     let fixture = Fixture::new();
@@ -1254,7 +1289,17 @@ fn an_agent_reads_only_the_agents_tasks_and_events_of_its_own_project() {
             .iter()
             .all(|event| &event.agent_id != stranger.agent_id())
     );
+    // WIT-57: the list of projects is scoped the same way.
+    let projects = fixture.api.list_projects_as(&caller).unwrap();
+    assert_eq!(
+        projects
+            .iter()
+            .map(|project| project.project_id())
+            .collect::<Vec<_>>(),
+        [reader.project_id()]
+    );
 
+    assert_eq!(fixture.api.list_projects().unwrap().len(), 2);
     assert_eq!(fixture.api.list_agents().unwrap().len(), 2);
     assert_eq!(fixture.api.list_objectives().unwrap().len(), 2);
     assert!(fixture.api.get_task(&task_id(&theirs, 0)).is_ok());
@@ -1870,6 +1915,43 @@ fn the_behaviours_screen_lists_the_file_and_what_it_decides_for_an_agent() {
             .unwrap_err()
             .code(),
         "agent.not_found"
+    );
+}
+
+#[test]
+fn the_behaviours_screen_turns_off_adds_and_removes_a_behavior_at_once() {
+    let fixture = with_behaviors(serde_json::json!([
+        { "name": "global-retry", "scope": "global", "retry": { "max_retries": 2 } }
+    ]));
+    let max_retries = |view: &crate::BehaviorsView| {
+        view.behaviors
+            .iter()
+            .filter(|behavior| behavior.enabled())
+            .count()
+    };
+
+    let off = fixture.api.set_behavior_enabled("global-retry", false).unwrap();
+    assert_eq!(max_retries(&off), 0, "turned off, it applies no more");
+    assert!(!off.behaviors[0].enabled());
+
+    let added = fixture
+        .api
+        .save_behavior(serde_json::json!({ "name": "review", "scope": "global", "review": { "required": true } }))
+        .unwrap();
+    assert_eq!(added.behaviors.len(), 2);
+
+    let refused = fixture
+        .api
+        .save_behavior(serde_json::json!({ "name": "too-many", "scope": "global", "retry": { "max_retries": 9 } }))
+        .unwrap_err();
+    assert_eq!(refused.code(), "behavior.invalid");
+    assert_eq!(fixture.api.list_behaviors(None).unwrap().behaviors.len(), 2, "nothing written");
+
+    let removed = fixture.api.remove_behavior("global-retry").unwrap();
+    assert_eq!(removed.behaviors.len(), 1);
+    assert_eq!(
+        fixture.api.remove_behavior("global-retry").unwrap_err().code(),
+        "behavior.not_found"
     );
 }
 
@@ -3281,10 +3363,13 @@ fn an_agent_that_left_eligibility_between_the_decision_and_the_claim_is_not_rese
             &orchestration.sessions,
             orchestration.runtimes.as_ref(),
             &orchestration.health,
+            &orchestration.accounts,
+            fixture.clock.now(),
+            &cid(),
         ),
         orchestration.orchestrator.limits(),
         fixture.clock.now(),
-        |task| routing_policy(&orchestration.behaviors, task),
+        |task| routing_policy(&orchestration.behaviors.current(), task),
         &cid(),
     );
     let assignment = decided
@@ -3368,10 +3453,13 @@ fn a_pause_between_the_decision_and_the_claim_reserves_nothing_and_the_resume_de
             &orchestration.sessions,
             orchestration.runtimes.as_ref(),
             &orchestration.health,
+            &orchestration.accounts,
+            fixture.clock.now(),
+            &cid(),
         ),
         orchestration.orchestrator.limits(),
         fixture.clock.now(),
-        |task| routing_policy(&orchestration.behaviors, task),
+        |task| routing_policy(&orchestration.behaviors.current(), task),
         &cid(),
     );
     let assignment = decided

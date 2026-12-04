@@ -1,25 +1,28 @@
 .sidebar {
-  width: 200px;
+  width: 232px;
   flex: none;
   display: flex;
   flex-direction: column;
+  min-height: 0;
   padding: 0 0 10px;
   border-right: 1px solid var(--border);
+  background: var(--surface);
+  transition: width var(--dur) var(--ease-out);
 }
 
-/* 40px like the headers beside it: together they are the title bar. */
+/* 48px like the headers beside it: together they are the title bar. */
 .brand {
-  height: 40px;
+  height: 48px;
   flex: none;
   display: flex;
   align-items: center;
-  gap: 9px;
-  margin-bottom: 6px;
-  padding: 0 14px;
+  gap: 10px;
+  padding: 0 16px;
 }
 
 .mark {
-  height: 18px;
+  filter: var(--logo-filter);
+  height: 20px;
   width: auto;
   display: block;
 }
@@ -27,96 +30,164 @@
 .wordmark {
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.18em;
 }
 
+/* The pages scroll on their own: the brand and the footer stay in place. */
 .sections {
   flex: 1;
-  overflow: auto;
+  min-height: 0;
+  overflow: hidden auto;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 18px;
+  padding: 8px 10px;
 }
 
-/* A button, so the category opens and closes its items. */
-.sectionLabel {
-  display: block;
-  width: 100%;
-  margin: 0;
-  padding: 0 14px 4px;
-  border: 0;
-  background: transparent;
-  font-family: inherit;
-  font-size: 10px;
+.group {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 2px;
+}
+
+.sectionTitle {
+  height: 22px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: 11px;
   font-weight: 500;
-  letter-spacing: 0.1em;
-  text-align: left;
   color: var(--text-disabled);
-  cursor: pointer;
 }
 
 .item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
-  width: calc(100% - 12px);
-  height: 28px;
-  margin: 0 6px;
-  padding: 0 8px;
+  width: 100%;
+  height: 34px;
+  flex: none;
+  padding: 0 10px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: transparent;
-  font-size: 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
   text-align: left;
+  cursor: pointer;
+}
+
+.item:hover {
+  background: var(--elevated);
+  color: var(--text);
+}
+
+.item:focus-visible,
+.action:focus-visible,
+.workspaceSwitch:focus-visible {
+  outline-offset: -2px;
 }
 
 .icon {
   flex: none;
+  transition: color var(--dur-fast) ease;
 }
 
-.selected {
-  background: var(--elevated);
+/* The page on screen: the only filled row; its icon takes the accent. */
+.selected,
+.selected:hover {
+  background: var(--selected);
   color: var(--text);
-  font-weight: 500;
-  cursor: pointer;
 }
 
 .selected .icon {
   color: var(--healthy);
 }
 
-.link {
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.unavailable {
-  color: var(--text-disabled);
-  cursor: default;
+.label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* A count of things waiting for the user; it disappears at zero. */
 .badge {
-  margin-left: auto;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 5px;
-  border-radius: 8px;
+  flex: none;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
   background: var(--primary);
   color: var(--primary-text);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 500;
-  line-height: 16px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
   text-align: center;
+  animation: pop-in var(--dur) var(--ease-out);
+}
+
+/* Chats is new (WIT-48): a quiet tag until it is opened once. */
+.newTag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--selected);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--healthy);
 }
 
 .footer {
-  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+/* The window's actions in one row. */
+.footerActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.action {
+  width: 32px;
+  height: 30px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.action:hover {
+  background: var(--elevated);
+  color: var(--text);
+}
+
+.toggle {
+  margin-left: auto;
+}
+
+/* WORKSPACE and the account, below the divider. */
+.footerBase {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 8px 0;
+  padding-top: 8px;
   border-top: 1px solid var(--border);
 }
 
@@ -135,32 +206,6 @@
 }
 
 /* Spans the padding of `.workspace`, so the path stays aligned with the label above it. */
-/* An icon-only button: the whole row is the click area, the gear sits centred in it. */
-.settings {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 32px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.settings:hover {
-  background: var(--surface);
-  color: var(--text);
-}
-
-.settings[aria-current="page"] {
-  background: var(--elevated);
-  color: var(--text);
-}
-
 .workspaceSwitch {
   display: flex;
   align-items: center;
@@ -168,7 +213,7 @@
   gap: 6px;
   min-width: 0;
   margin: 0 -6px;
-  padding: 2px 6px;
+  padding: 3px 6px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -179,7 +224,7 @@
 }
 
 .workspaceSwitch:hover {
-  background: var(--surface);
+  background: var(--elevated);
 }
 
 .workspaceSwitch:hover .path,
@@ -199,15 +244,14 @@
   color: var(--text-disabled);
 }
 
-/* The Core's phase and version, compact on the WORKSPACE label row (TODO 2.2). */
+/* The Core's phase and version, compact on the WORKSPACE label row. */
 .status {
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
   white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 12px;
   color: var(--text-secondary);
 }
@@ -222,6 +266,7 @@
 
 .dotReady {
   background: var(--healthy);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--healthy) 22%, transparent);
 }
 
 .version {
@@ -235,4 +280,102 @@
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+/*
+ * The rail, chosen by the person or by a narrow window: icons only. The names stay in the accessibility tree and in
+ * the tooltips; the workspace path waits for a wider rail.
+ */
+.collapsed {
+  width: 56px;
+}
+
+.collapsed .wordmark,
+.collapsed .label,
+.collapsed .footerLabel,
+.collapsed .statusText,
+.collapsed .path,
+.collapsed .sectionTitle {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.collapsed .brand {
+  justify-content: center;
+  padding: 0;
+}
+
+.collapsed .sections {
+  padding: 8px;
+}
+
+.collapsed .item {
+  justify-content: center;
+  padding: 0;
+}
+
+.collapsed .badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  font-size: 9px;
+  line-height: 14px;
+}
+
+.collapsed .newTag {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  width: 6px;
+  height: 6px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--healthy);
+  font-size: 0;
+}
+
+.collapsed .footer {
+  padding: 8px 8px 0;
+}
+
+.collapsed .footerActions {
+  flex-direction: column;
+}
+
+.collapsed .action {
+  width: 100%;
+}
+
+.collapsed .toggle {
+  margin-left: 0;
+}
+
+.collapsed .workspace {
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+}
+
+.collapsed .workspaceHead {
+  justify-content: center;
+}
+
+.collapsed .workspaceSwitch {
+  width: 100%;
+  height: 28px;
+  justify-content: center;
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar {
+    transition: none;
+  }
 }

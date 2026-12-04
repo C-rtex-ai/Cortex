@@ -1,81 +1,82 @@
 # crates/cortex-domain/src/work.rs
 
-- RuntimeActivity · enum · L23-L38 — pub enum RuntimeActivity
-- ToolKind · enum · L42-L58 — pub enum ToolKind
-- reason · function · L62-L72 — fn reason(&self) -> &'static str
-- PlanStepStatus · enum · L77-L81 — pub enum PlanStepStatus
-- WorkPhase · enum · L88-L109 — pub enum WorkPhase
-- ALL · constant · L112-L125 — pub const ALL: [Self; 12] = [
-- as_str · function · L127-L142 — pub fn as_str(self) -> &'static str
-- WorkTurn · enum · L147-L157 — pub enum WorkTurn
-- as_str · function · L160-L168 — pub fn as_str(self) -> &'static str
-- StepProgress · struct · L176-L179 — pub struct StepProgress
-- MAX_STEPS · constant · L184-L184 — pub const MAX_STEPS: usize = 200;
-- of · function · L187-L199 — pub fn of(steps: &[PlanStepStatus]) -> Option<Self>
-- WorkSnapshot · struct · L206-L216 — pub struct WorkSnapshot
-- default · function · L219-L221 — fn default() -> Self
-- AgentWork · struct · L228-L233 — pub struct AgentWork
-- WorkReason · enum · L237-L253 — pub enum WorkReason
-- as_str · function · L256-L270 — pub fn as_str(self) -> &'static str
-- WorkChange · struct · L275-L279 — pub struct WorkChange
-- phase_changed · function · L282-L284 — pub fn phase_changed(&self) -> bool
-- progress_changed · function · L286-L288 — pub fn progress_changed(&self) -> bool
-- MAX_OPEN_TESTS · constant · L293-L293 — const MAX_OPEN_TESTS: usize = 64;
-- WorkTracker · struct · L309-L322 — pub struct WorkTracker
-- default · function · L325-L337 — fn default() -> Self
-- snapshot · function · L341-L349 — pub fn snapshot(&self) -> WorkSnapshot
-- turn_started · function · L354-L367 — pub fn turn_started(&mut self, now: Timestamp) -> Option<WorkChange>
-- turn_not_started · function · L371-L378 — pub fn turn_not_started(&mut self, now: Timestamp) -> Option<WorkChange>
-- turn_ended · function · L381-L411 — pub fn turn_ended(&mut self, outcome: &TurnOutcome, now: Timestamp) -> Option<WorkChange>
-- activity · function · L415-L488 — pub fn activity(&mut self, activity: &RuntimeActivity, now: Timestamp) -> Option<WorkChange>
-- session_ended · function · L492-L496 — pub fn session_ended(&mut self, now: Timestamp) -> Option<WorkChange>
-- reset_turn_facts · function · L498-L502 — fn reset_turn_facts(&mut self)
-- apply · function · L504-L526 — fn apply(
-- is_test_command · function · L533-L535 — pub fn is_test_command(command: &str) -> bool
-- MAX_SHELL_DEPTH · constant · L538-L538 — const MAX_SHELL_DEPTH: u8 = 3;
-- runs_tests · function · L540-L544 — fn runs_tests(command: &str, depth: u8) -> bool
-- WRAPPERS · constant · L547-L547 — const WRAPPERS: &[&str] = &["npx", "bunx", "pnpx", "time", "dotenv", "cross-env"];
-- WRAPPER_PAIRS · constant · L549-L554 — const WRAPPER_PAIRS: &[(&str, &str)] = &[
-- PACKAGE_RUNNERS · constant · L557-L557 — const PACKAGE_RUNNERS: &[&str] = &["bundle", "pnpm", "yarn", "bun"];
-- SHELLS · constant · L559-L559 — const SHELLS: &[&str] = &["powershell", "pwsh", "cmd", "bash", "sh", "zsh", "dash"];
-- SHELL_COMMAND_FLAGS · constant · L560-L560 — const SHELL_COMMAND_FLAGS: &[&str] = &["-command", "-c", "/c", "/k", "-lc", "-ic", "-ec"];
-- TEST_PROGRAMS · constant · L562-L576 — const TEST_PROGRAMS: &[&str] = &[
-- TEST_SUBCOMMANDS · constant · L578-L595 — const TEST_SUBCOMMANDS: &[(&str, &[&str])] = &[
-- SCRIPT_RUNNERS · constant · L598-L598 — const SCRIPT_RUNNERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];
-- segments · function · L602-L625 — fn segments(command: &str) -> Vec<String>
-- tokens · function · L628-L661 — fn tokens(segment: &str) -> Vec<String>
-- segment_runs_tests · function · L663-L747 — fn segment_runs_tests(tokens: Vec<String>, depth: u8) -> bool
-- is_env_assignment · function · L750-L754 — fn is_env_assignment(word: &str) -> bool
-- program_name · function · L758-L765 — fn program_name(word: &str) -> String
-- tests · module · L768-L1211 — mod tests
-- at · function · L772-L774 — fn at(millis: i64) -> Timestamp
-- tool · function · L776-L781 — fn tool(call_id: &str, tool: ToolKind) -> RuntimeActivity
-- execute · function · L783-L790 — fn execute(call_id: &str, command: &str) -> RuntimeActivity
-- finished · function · L792-L797 — fn finished(call_id: &str, succeeded: bool) -> RuntimeActivity
-- plan · function · L799-L803 — fn plan(steps: &[PlanStepStatus]) -> RuntimeActivity
-- failed · function · L805-L812 — fn failed(kind: TurnFailureKind) -> TurnOutcome
-- completed · function · L814-L816 — fn completed() -> TurnOutcome
-- running · function · L818-L822 — fn running() -> WorkTracker
-- phase · function · L824-L826 — fn phase(tracker: &WorkTracker) -> Option<WorkPhase>
-- every_phase_has_a_distinct_stable_id · function · L831-L837 — fn every_phase_has_a_distinct_stable_id()
-- a_new_tracker_has_no_turn_phase_progress_or_revision · function · L840-L847 — fn a_new_tracker_has_no_turn_phase_progress_or_revision()
-- a_turn_starts_unclassified_until_the_runtime_reports_something · function · L850-L861 — fn a_turn_starts_unclassified_until_the_runtime_reports_something()
-- each_tool_kind_maps_to_its_phase · function · L864-L883 — fn each_tool_kind_maps_to_its_phase()
-- a_known_test_runner_is_running_tests_and_anything_else_a_command · function · L886-L892 — fn a_known_test_runner_is_running_tests_and_anything_else_a_command()
-- an_edit_after_a_failed_test_run_is_fixing_until_a_test_run_passes · function · L895-L909 — fn an_edit_after_a_failed_test_run_is_fixing_until_a_test_run_passes()
-- a_failed_command_that_is_not_a_test_run_does_not_make_an_edit_fixing · function · L912-L918 — fn a_failed_command_that_is_not_a_test_run_does_not_make_an_edit_fixing()
-- a_failed_test_run_of_a_previous_turn_does_not_carry_over · function · L921-L929 — fn a_failed_test_run_of_a_previous_turn_does_not_carry_over()
-- a_plan_sets_the_progress_and_is_planning_only_before_other_tools · function · L932-L953 — fn a_plan_sets_the_progress_and_is_planning_only_before_other_tools()
-- an_empty_or_absurd_plan_is_unknown_progress · function · L956-L969 — fn an_empty_or_absurd_plan_is_unknown_progress()
-- a_denied_permission_is_blocked_until_the_next_activity · function · L972-L981 — fn a_denied_permission_is_blocked_until_the_next_activity()
-- a_denied_test_run_is_no_failed_test_run · function · L984-L998 — fn a_denied_test_run_is_no_failed_test_run()
-- repeating_the_same_phase_or_plan_changes_nothing · function · L1001-L1019 — fn repeating_the_same_phase_or_plan_changes_nothing()
-- a_completed_turn_is_finished_and_keeps_the_progress_the_runtime_left · function · L1022-L1036 — fn a_completed_turn_is_finished_and_keeps_the_progress_the_runtime_left()
-- a_failed_or_interrupted_turn_ends_with_no_phase · function · L1039-L1064 — fn a_failed_or_interrupted_turn_ends_with_no_phase()
-- nothing_reported_outside_a_running_turn_changes_the_state · function · L1067-L1090 — fn nothing_reported_outside_a_running_turn_changes_the_state()
-- a_queued_turn_does_not_restart_the_running_one · function · L1093-L1098 — fn a_queued_turn_does_not_restart_the_running_one()
-- a_new_turn_starts_over_without_the_previous_progress · function · L1101-L1109 — fn a_new_turn_starts_over_without_the_previous_progress()
-- a_turn_that_never_ran_gives_back_what_the_previous_turn_left · function · L1112-L1127 — fn a_turn_that_never_ran_gives_back_what_the_previous_turn_left()
-- the_session_end_clears_everything_once_and_keeps_the_revision_growing · function · L1130-L1142 — fn the_session_end_clears_everything_once_and_keeps_the_revision_growing()
-- test_runners_are_recognized_in_their_usual_forms · function · L1145-L1182 — fn test_runners_are_recognized_in_their_usual_forms()
-- other_commands_are_not_test_runs · function · L1185-L1210 — fn other_commands_are_not_test_runs()
+- RuntimeActivity · enum · L23-L50 — pub enum RuntimeActivity
+- ToolDetail · struct · L56-L62 — pub struct ToolDetail
+- ToolKind · enum · L66-L83 — pub enum ToolKind
+- reason · function · L87-L97 — fn reason(&self) -> &'static str
+- PlanStepStatus · enum · L102-L106 — pub enum PlanStepStatus
+- WorkPhase · enum · L113-L134 — pub enum WorkPhase
+- ALL · constant · L137-L150 — pub const ALL: [Self; 12] = [
+- as_str · function · L152-L167 — pub fn as_str(self) -> &'static str
+- WorkTurn · enum · L172-L182 — pub enum WorkTurn
+- as_str · function · L185-L193 — pub fn as_str(self) -> &'static str
+- StepProgress · struct · L201-L204 — pub struct StepProgress
+- MAX_STEPS · constant · L209-L209 — pub const MAX_STEPS: usize = 200;
+- of · function · L212-L224 — pub fn of(steps: &[PlanStepStatus]) -> Option<Self>
+- WorkSnapshot · struct · L231-L241 — pub struct WorkSnapshot
+- default · function · L244-L246 — fn default() -> Self
+- AgentWork · struct · L253-L258 — pub struct AgentWork
+- WorkReason · enum · L262-L278 — pub enum WorkReason
+- as_str · function · L281-L295 — pub fn as_str(self) -> &'static str
+- WorkChange · struct · L300-L304 — pub struct WorkChange
+- phase_changed · function · L307-L309 — pub fn phase_changed(&self) -> bool
+- progress_changed · function · L311-L313 — pub fn progress_changed(&self) -> bool
+- MAX_OPEN_TESTS · constant · L318-L318 — const MAX_OPEN_TESTS: usize = 64;
+- WorkTracker · struct · L334-L347 — pub struct WorkTracker
+- default · function · L350-L362 — fn default() -> Self
+- snapshot · function · L366-L374 — pub fn snapshot(&self) -> WorkSnapshot
+- turn_started · function · L379-L392 — pub fn turn_started(&mut self, now: Timestamp) -> Option<WorkChange>
+- turn_not_started · function · L396-L403 — pub fn turn_not_started(&mut self, now: Timestamp) -> Option<WorkChange>
+- turn_ended · function · L406-L436 — pub fn turn_ended(&mut self, outcome: &TurnOutcome, now: Timestamp) -> Option<WorkChange>
+- activity · function · L440-L516 — pub fn activity(&mut self, activity: &RuntimeActivity, now: Timestamp) -> Option<WorkChange>
+- session_ended · function · L520-L524 — pub fn session_ended(&mut self, now: Timestamp) -> Option<WorkChange>
+- reset_turn_facts · function · L526-L530 — fn reset_turn_facts(&mut self)
+- apply · function · L532-L554 — fn apply(
+- is_test_command · function · L561-L563 — pub fn is_test_command(command: &str) -> bool
+- MAX_SHELL_DEPTH · constant · L566-L566 — const MAX_SHELL_DEPTH: u8 = 3;
+- runs_tests · function · L568-L572 — fn runs_tests(command: &str, depth: u8) -> bool
+- WRAPPERS · constant · L575-L575 — const WRAPPERS: &[&str] = &["npx", "bunx", "pnpx", "time", "dotenv", "cross-env"];
+- WRAPPER_PAIRS · constant · L577-L582 — const WRAPPER_PAIRS: &[(&str, &str)] = &[
+- PACKAGE_RUNNERS · constant · L585-L585 — const PACKAGE_RUNNERS: &[&str] = &["bundle", "pnpm", "yarn", "bun"];
+- SHELLS · constant · L587-L587 — const SHELLS: &[&str] = &["powershell", "pwsh", "cmd", "bash", "sh", "zsh", "dash"];
+- SHELL_COMMAND_FLAGS · constant · L588-L588 — const SHELL_COMMAND_FLAGS: &[&str] = &["-command", "-c", "/c", "/k", "-lc", "-ic", "-ec"];
+- TEST_PROGRAMS · constant · L590-L604 — const TEST_PROGRAMS: &[&str] = &[
+- TEST_SUBCOMMANDS · constant · L606-L623 — const TEST_SUBCOMMANDS: &[(&str, &[&str])] = &[
+- SCRIPT_RUNNERS · constant · L626-L626 — const SCRIPT_RUNNERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];
+- segments · function · L630-L653 — fn segments(command: &str) -> Vec<String>
+- tokens · function · L656-L689 — fn tokens(segment: &str) -> Vec<String>
+- segment_runs_tests · function · L691-L775 — fn segment_runs_tests(tokens: Vec<String>, depth: u8) -> bool
+- is_env_assignment · function · L778-L782 — fn is_env_assignment(word: &str) -> bool
+- program_name · function · L786-L793 — fn program_name(word: &str) -> String
+- tests · module · L796-L1241 — mod tests
+- at · function · L800-L802 — fn at(millis: i64) -> Timestamp
+- tool · function · L804-L810 — fn tool(call_id: &str, tool: ToolKind) -> RuntimeActivity
+- execute · function · L812-L819 — fn execute(call_id: &str, command: &str) -> RuntimeActivity
+- finished · function · L821-L827 — fn finished(call_id: &str, succeeded: bool) -> RuntimeActivity
+- plan · function · L829-L833 — fn plan(steps: &[PlanStepStatus]) -> RuntimeActivity
+- failed · function · L835-L842 — fn failed(kind: TurnFailureKind) -> TurnOutcome
+- completed · function · L844-L846 — fn completed() -> TurnOutcome
+- running · function · L848-L852 — fn running() -> WorkTracker
+- phase · function · L854-L856 — fn phase(tracker: &WorkTracker) -> Option<WorkPhase>
+- every_phase_has_a_distinct_stable_id · function · L861-L867 — fn every_phase_has_a_distinct_stable_id()
+- a_new_tracker_has_no_turn_phase_progress_or_revision · function · L870-L877 — fn a_new_tracker_has_no_turn_phase_progress_or_revision()
+- a_turn_starts_unclassified_until_the_runtime_reports_something · function · L880-L891 — fn a_turn_starts_unclassified_until_the_runtime_reports_something()
+- each_tool_kind_maps_to_its_phase · function · L894-L913 — fn each_tool_kind_maps_to_its_phase()
+- a_known_test_runner_is_running_tests_and_anything_else_a_command · function · L916-L922 — fn a_known_test_runner_is_running_tests_and_anything_else_a_command()
+- an_edit_after_a_failed_test_run_is_fixing_until_a_test_run_passes · function · L925-L939 — fn an_edit_after_a_failed_test_run_is_fixing_until_a_test_run_passes()
+- a_failed_command_that_is_not_a_test_run_does_not_make_an_edit_fixing · function · L942-L948 — fn a_failed_command_that_is_not_a_test_run_does_not_make_an_edit_fixing()
+- a_failed_test_run_of_a_previous_turn_does_not_carry_over · function · L951-L959 — fn a_failed_test_run_of_a_previous_turn_does_not_carry_over()
+- a_plan_sets_the_progress_and_is_planning_only_before_other_tools · function · L962-L983 — fn a_plan_sets_the_progress_and_is_planning_only_before_other_tools()
+- an_empty_or_absurd_plan_is_unknown_progress · function · L986-L999 — fn an_empty_or_absurd_plan_is_unknown_progress()
+- a_denied_permission_is_blocked_until_the_next_activity · function · L1002-L1011 — fn a_denied_permission_is_blocked_until_the_next_activity()
+- a_denied_test_run_is_no_failed_test_run · function · L1014-L1028 — fn a_denied_test_run_is_no_failed_test_run()
+- repeating_the_same_phase_or_plan_changes_nothing · function · L1031-L1049 — fn repeating_the_same_phase_or_plan_changes_nothing()
+- a_completed_turn_is_finished_and_keeps_the_progress_the_runtime_left · function · L1052-L1066 — fn a_completed_turn_is_finished_and_keeps_the_progress_the_runtime_left()
+- a_failed_or_interrupted_turn_ends_with_no_phase · function · L1069-L1094 — fn a_failed_or_interrupted_turn_ends_with_no_phase()
+- nothing_reported_outside_a_running_turn_changes_the_state · function · L1097-L1120 — fn nothing_reported_outside_a_running_turn_changes_the_state()
+- a_queued_turn_does_not_restart_the_running_one · function · L1123-L1128 — fn a_queued_turn_does_not_restart_the_running_one()
+- a_new_turn_starts_over_without_the_previous_progress · function · L1131-L1139 — fn a_new_turn_starts_over_without_the_previous_progress()
+- a_turn_that_never_ran_gives_back_what_the_previous_turn_left · function · L1142-L1157 — fn a_turn_that_never_ran_gives_back_what_the_previous_turn_left()
+- the_session_end_clears_everything_once_and_keeps_the_revision_growing · function · L1160-L1172 — fn the_session_end_clears_everything_once_and_keeps_the_revision_growing()
+- test_runners_are_recognized_in_their_usual_forms · function · L1175-L1212 — fn test_runners_are_recognized_in_their_usual_forms()
+- other_commands_are_not_test_runs · function · L1215-L1240 — fn other_commands_are_not_test_runs()

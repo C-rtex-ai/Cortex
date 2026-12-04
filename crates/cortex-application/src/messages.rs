@@ -10,18 +10,18 @@
 
 use std::sync::{Arc, PoisonError};
 
-use cortex_domain::agent::Agent;
+use cortex_domain::agent::{Agent, AgentRole};
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::event_types;
 use cortex_domain::execution::ExecutionState;
-use cortex_domain::ids::{AgentId, CorrelationId, MessageId, ObjectiveId, ProjectId};
+use cortex_domain::ids::{AgentId, CorrelationId, MessageId, ObjectiveId, ProjectId, TaskId};
 use cortex_domain::message::{
-    Acked, Channel, Draft, Inbox, Message, MessageKind, MessageLog, Posted, Reader, Recipient,
-    Sender, inbox_notice,
+    Acked, Channel, Draft, Inbox, MAX_TTL_SECONDS, Message, MessageKind, MessageLog, Posted,
+    Reader, Recipient, Sender, Topic, inbox_notice,
 };
 use cortex_domain::permission::{Action, CallerKind, Decision};
 use cortex_domain::ports::{ClockPort, LogLevel, LogPort, LogRecord, MessageRepository};
-use cortex_domain::task::Objective;
+use cortex_domain::task::{Objective, Task};
 use serde_json::{Value, json};
 
 use crate::agent::project_not_found;
@@ -101,6 +101,12 @@ pub struct PostMessageRequest {
     pub objective_id: Option<ObjectiveId>,
     pub recipient: Recipient,
     pub kind: MessageKind,
+    /// What it is about: conversation, a finding, a decision, a blocker, a
+    /// call for help or a clarification, or a result (WIT-55).
+    pub topic: Topic,
+    /// The Task it is about: one of the channel's (its project's, or its
+    /// Objective's). Naming it changes nothing on the Task.
+    pub task_id: Option<TaskId>,
     /// The Core action a request asks the reader for, by name
     /// (`cancel_task`...). Allowed only if both sides may take it.
     pub action: Option<String>,
@@ -138,6 +144,8 @@ impl CortexApi {
                 "objective_id": request.objective_id.as_ref().map(ObjectiveId::as_str),
                 "recipient": serde_json::to_value(&request.recipient).unwrap_or(Value::Null),
                 "kind": request.kind.as_str(),
+                "topic": request.topic.as_str(),
+                "task_id": request.task_id.as_ref().map(TaskId::as_str),
             });
             self.post_message(context, request, correlation_id)
                 .inspect_err(|error| {
@@ -260,6 +268,9 @@ impl CortexApi {
             objective.as_ref(),
             correlation_id,
         )?;
+        if let Some(task_id) = &request.task_id {
+            self.check_task_in(task_id, &channel, correlation_id)?;
+        }
         let action = request
             .action
             .as_deref()
@@ -272,6 +283,8 @@ impl CortexApi {
             recipient: request.recipient,
             reader,
             kind: request.kind,
+            topic: request.topic,
+            task_id: request.task_id,
             action,
             body: request.body,
             reply_to: request.reply_to,
@@ -288,24 +301,80 @@ impl CortexApi {
         self.publish_expired(&expired);
         let posted = posted?;
         if let Posted::Sent(message) = &posted {
-            self.publish(
-                event_types::MESSAGE_SENT,
-                MESSAGE_SOURCE,
-                message.correlation_id(),
-                json!({
-                    "message_id": message.message_id().as_str(),
-                    "sequence": message.sequence(),
-                    "channel": serde_json::to_value(message.channel()).unwrap_or(Value::Null),
-                    "sender": sender_value(context.caller()),
-                    "recipient": serde_json::to_value(message.recipient()).unwrap_or(Value::Null),
-                    "reader_agent_id": message.reader().as_str(),
-                    "kind": message.kind().as_str(),
-                    "action": message.action(),
-                    "expires_at": message.expires_at().to_rfc3339(),
-                }),
-            );
+            self.publish_sent(message, sender_value(context.caller()));
+            self.mirror_direct_message(message, correlation_id);
         }
         Ok(posted)
+    }
+
+    /// Posts a notice from Cortex itself to `reader`: the outcome of a
+    /// delegation (WIT-22, ADR 0037), which Cortex holds as a fact and its
+    /// reader weighs as data. Not a use case: no caller to authorize. A repeat
+    /// of `dedupe_key` returns the first notice, so a notice that was posted
+    /// and not recorded is never posted twice.
+    pub(crate) fn post_core_message(
+        &self,
+        project_id: &ProjectId,
+        reader: &AgentId,
+        kind: MessageKind,
+        body: String,
+        dedupe_key: Option<String>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Posted, CortexError> {
+        let draft = Draft {
+            message_id: MessageId::generate(self.ids.as_ref()),
+            channel: Channel::Project {
+                project_id: project_id.clone(),
+            },
+            sender: Sender::Core,
+            recipient: Recipient::Agent {
+                agent_id: reader.clone(),
+            },
+            reader: reader.clone(),
+            kind,
+            topic: Topic::Chat,
+            task_id: None,
+            action: None,
+            body,
+            reply_to: None,
+            dedupe_key,
+            ttl_seconds: Some(MAX_TTL_SECONDS),
+        };
+        let redactor = self.redactor();
+        let now = self.clock.now();
+        let (posted, expired) = self.change_messages(correlation_id, |log| {
+            let posted = log.post(draft, &redactor, now, correlation_id);
+            let changed = matches!(posted, Ok(Posted::Sent(_)));
+            (posted, changed)
+        })?;
+        self.publish_expired(&expired);
+        let posted = posted?;
+        if let Posted::Sent(message) = &posted {
+            self.publish_sent(message, json!({"kind": "core"}));
+        }
+        Ok(posted)
+    }
+
+    /// The fact that the bus stored `message`, from `sender`.
+    fn publish_sent(&self, message: &Message, sender: Value) {
+        self.publish(
+            event_types::MESSAGE_SENT,
+            MESSAGE_SOURCE,
+            message.correlation_id(),
+            json!({
+                "message_id": message.message_id().as_str(),
+                "sequence": message.sequence(),
+                "channel": serde_json::to_value(message.channel()).unwrap_or(Value::Null),
+                "sender": sender,
+                "recipient": serde_json::to_value(message.recipient()).unwrap_or(Value::Null),
+                "reader_agent_id": message.reader().as_str(),
+                "kind": message.kind().as_str(),
+                "topic": message.topic().as_str(),
+                "task_id": message.task_id().map(TaskId::as_str),
+                "action": message.action(),
+                "expires_at": message.expires_at().to_rfc3339(),
+            }),
+        );
     }
 
     /// Runs `change` on the stored log under the bus's lock, after recording
@@ -413,6 +482,9 @@ impl CortexApi {
     ) -> Result<AgentId, CortexError> {
         let agent_id = match recipient {
             Recipient::Agent { agent_id } => agent_id.clone(),
+            // The coordinator belongs to the project, not to an Objective it
+            // never runs an Execution of.
+            Recipient::Coordinator => return self.coordinator_of(channel, correlation_id),
             Recipient::Execution { execution_id } => {
                 let objectives = match objective {
                     Some(objective) => vec![objective.clone()],
@@ -452,6 +524,66 @@ impl CortexApi {
             return Err(out_of_scope(&agent_id, channel, correlation_id));
         }
         Ok(agent_id)
+    }
+
+    /// The project's coordinator: its one Agent with the Orchestrator role.
+    /// None is `message.no_coordinator`; several, `message.coordinator_ambiguous`
+    /// (the sender then names the one it means).
+    fn coordinator_of(
+        &self,
+        channel: &Channel,
+        correlation_id: &CorrelationId,
+    ) -> Result<AgentId, CortexError> {
+        let agents = self.agents.list(correlation_id)?;
+        let mut coordinators = agents.iter().filter(|agent| {
+            agent.project_id() == channel.project_id() && agent.role() == AgentRole::Orchestrator
+        });
+        match (coordinators.next(), coordinators.next()) {
+            (Some(coordinator), None) => Ok(coordinator.agent_id().clone()),
+            (None, _) => Err(CortexError::new(
+                "message.no_coordinator",
+                ErrorCategory::User,
+                format!(
+                    "Project {} has no Agent with the Orchestrator role",
+                    channel.project_id()
+                ),
+                correlation_id,
+            )
+            .with_remediation(
+                "Address an Agent by its id, or post in the group for the person to see.",
+            )),
+            (Some(_), Some(_)) => Err(CortexError::new(
+                "message.coordinator_ambiguous",
+                ErrorCategory::User,
+                format!(
+                    "Project {} has more than one Agent with the Orchestrator role",
+                    channel.project_id()
+                ),
+                correlation_id,
+            )
+            .with_remediation("Address the coordinator you mean by its Agent id.")),
+        }
+    }
+
+    /// Refuses a `task_id` that is not a Task of `channel`: of its project,
+    /// and of its Objective when it names one. A Task of another project is
+    /// `task.not_found`, not told apart from one that does not exist.
+    fn check_task_in(
+        &self,
+        task_id: &TaskId,
+        channel: &Channel,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let objective = self.orchestrator.objective_of(task_id, correlation_id)?;
+        let inside = objective.project_id() == channel.project_id()
+            && channel
+                .objective_id()
+                .is_none_or(|objective_id| objective.objective_id() == objective_id);
+        if inside {
+            Ok(())
+        } else {
+            Err(Task::not_found_error(task_id, correlation_id))
+        }
     }
 
     /// The action a request names, allowed to the sender and to the reader

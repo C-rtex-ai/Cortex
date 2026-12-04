@@ -56,22 +56,23 @@ The installer is `Cortex_0.2.0_x64-setup.exe`, an NSIS setup for 64-bit Windows.
 What the setup does:
 
 - Installs for the current Windows user only and needs no administrator rights. The default folder is `%LOCALAPPDATA%\Cortex`; the directory page lets you pick another one.
-- Copies two files there: `cortex-desktop.exe` and `uninstall.exe`. No configuration, credentials or sample data are installed; Cortex creates its data on first start.
+- Copies three files there: `cortex-desktop.exe`, `cortex.exe` and `uninstall.exe`. `cortex.exe` is the command the agents of a project run when collaboration is on (see the [user guide](user-guide.md#collaboration-between-agents)); you never run it yourself. No configuration, credentials or sample data are installed; Cortex creates its data on first start.
 - Adds a Start Menu shortcut "Cortex". The last page offers "Create desktop shortcut" and a box to run Cortex right away. A silent install (`/S`) always creates the desktop shortcut.
 - Registers "Cortex" (version 0.2.0, publisher Cortex) in Settings → Apps → Installed apps, under `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Cortex`.
 - Installs the WebView2 runtime first if it is missing, by downloading Microsoft's bootstrapper.
+- Offers **Install local Whisper for voice dictation** on its first page, ticked by default (passive and silent installs keep it). After copying the files, the setup runs `cortex-desktop.exe --install-whisper`, which downloads whisper.cpp (release `b5907`, CPU build) and the `ggml-small-q5_1` model, about 200 MB in all, into `%LOCALAPPDATA%\Cortex\whisper`. Each file is kept only when its size and SHA-256 match the ones pinned in Cortex. If the download fails, the setup still finishes and says so in its details; Chats then falls back to Windows speech recognition and offers **Install local Whisper** again (see the [user guide](user-guide.md#voice)). Uninstalling Cortex removes that `whisper` folder.
 - Asks you to close Cortex if it is running from the install folder.
 
 > [!WARNING]
-> **Shared folder.** `%LOCALAPPDATA%\Cortex` is also the default Cortex data directory, so with the default choice the program files and your data sit in the same folder. The uninstaller deletes only its own two files and removes the folder only when it is empty, so your data stays. Do not delete that folder by hand to "uninstall" Cortex: that deletes your data too (see [Uninstall and cleanup](#uninstall-and-cleanup)).
+> **Shared folder.** `%LOCALAPPDATA%\Cortex` is also the default Cortex data directory, so with the default choice the program files and your data sit in the same folder. The uninstaller deletes only its own three files and removes the folder only when it is empty, so your data stays. Do not delete that folder by hand to "uninstall" Cortex: that deletes your data too (see [Uninstall and cleanup](#uninstall-and-cleanup)).
 
-**Upgrading.** Run the newer setup: it installs into the same folder and replaces `cortex-desktop.exe`. The data directory is not touched. If the same version is already installed, the setup first asks whether to reinstall or uninstall.
+**Upgrading.** Run the newer setup: it installs into the same folder and replaces `cortex-desktop.exe` and `cortex.exe`. The data directory is not touched. If the same version is already installed, the setup first asks whether to reinstall or uninstall.
 
 The setup's details pane lists every step it ran; leave the last page open and use "Show details" when a step fails. The setup does not write a log file.
 
 ### First start: agent CLI setup
 
-The last page of the setup starts Cortex. On the first start of an installation with no agents, Cortex opens the **Runtimes** screen in setup mode instead of the Agents screen. The same screen stays in the sidebar (SYSTEM → Runtimes) for later checks, retries and manual steps.
+The last page of the setup starts Cortex. On the first start of an installation with no agents, Cortex opens the **Runtimes** screen in setup mode instead of the Agents screen. The same page stays under Settings › Runtimes for later checks, retries and manual steps.
 
 For each runtime the screen shows what Cortex found: the executable, its version and whether the CLI says it is signed in. Cortex asks the CLI itself, with read-only commands and a timeout: `claude --version` and `claude auth status --json`, `codex --version` and `codex login status`, `opencode --version` and `opencode providers list` (OpenCode 2: `opencode auth list --standalone --format json`). Their answers are read for the version and the signed-in state only; they are never stored or logged.
 
@@ -105,7 +106,7 @@ Installing a CLI gives you no account, subscription, API credits or provider acc
 
 ## Launching
 
-After installing, start "Cortex" from the Start Menu (or the desktop shortcut). From a source build, start `Start.bat`, or run `target\debug\cortex-desktop.exe` / `target\release\cortex-desktop.exe` directly. The executable takes no arguments. No `cortex` command-line tool exists (planned as Session 13 in `Planning\TODO.md`, not implemented).
+After installing, start "Cortex" from the Start Menu (or the desktop shortcut). From a source build, start `Start.bat`, or run `target\debug\cortex-desktop.exe` / `target\release\cortex-desktop.exe` directly. The executable takes no arguments. `cortex.exe`, next to it, is not a tool for you: it is what the agents of a project with collaboration on run, and it works only with the credential Cortex gives their session. No command-line tool for people exists (planned as Session 13 in `Planning\TODO.md`, not implemented).
 
 On start the Core creates the data directory and a default `config.json`, then the splash screen waits until the Core is READY. The MCP server runs inside this process and only while the window is open. Closing the window shuts the Core down and stops running agents; on the next start they are STOPPED and must be started again. Agents that were still active when Cortex ended abruptly (crash, process killed, or a shutdown that did not finish) come back CRASHED with `recovery.cortex_restart`.
 
@@ -169,6 +170,7 @@ Default data directory: `%LOCALAPPDATA%\Cortex`, or `CORTEX_DATA_DIR` when set.
 | `mcp.json` | The user token of the MCP surface (64 hex characters), created on first start with MCP enabled. Whoever holds it acts as you through MCP. Treat as a secret. |
 | `mcp_oauth.json` | OAuth clients and refresh tokens you approved; created on first write. Stored in clear text. Treat as a secret. |
 | `setup.json` | When the first-run agent CLI setup was finished or skipped; created then. Delete it to see the setup again (it is offered only while no agent exists). |
+| `onboarding.json` | Progress of the Getting started guide and the answers of its interview; created by the first step you take in it. It belongs to you, not to a workspace, so it lives beside `preferences.json` in `%LOCALAPPDATA%\Cortex` and is not kept when `CORTEX_DATA_DIR` pins the data directory. Delete it, or choose **Start over** in the guide if it cannot be read, to begin the guide again. |
 | `cortex.lock` | Instance lock; one Cortex instance owns a data directory. |
 | `logs\cortex.log`, `cortex.1.log`, ... | Structured logs, newest in `cortex.log`. |
 | `%LOCALAPPDATA%\dev.cortex.desktop` | WebView2 profile of the window (Tauri default for the app identifier), outside the data directory. The UI keeps nothing of its own in browser storage. |
@@ -179,7 +181,9 @@ Logs are one JSON object per line (`ts`, `level`, `module`, `event`, `correlatio
 
 ## Agent CLI prerequisites and authentication
 
-Cortex never reads or stores the credentials of an agent CLI and never signs one in. Each CLI must be authenticated for the Windows user that runs Cortex. The adapters were verified against Claude Code 2.1.295, codex-cli 0.160.0, OpenCode 1.18.33 and OpenCode 2.0.31; the setup commands against Claude Code 2.1.301, codex-cli 0.162.1, OpenCode 1.19.0 and OpenCode 2.0.31.
+Cortex never signs in to an agent CLI. Each CLI must already be authenticated for the Windows user that runs Cortex. The adapters were verified against Claude Code 2.1.295, codex-cli 0.160.0, OpenCode 1.18.33 and OpenCode 2.0.31; the setup commands against Claude Code 2.1.301, codex-cli 0.162.1, OpenCode 1.19.0 and OpenCode 2.0.31.
+
+The Usage Monitor reads each CLI through its own interface and makes no model request. Cursor's reader takes the access token Cursor Agent keeps in `%APPDATA%\Cursor\auth.json`, in memory, only to ask the usage service Cursor Agent itself uses; it never stores or logs it. At start, Cortex points the `statusLine` of Claude Code (`~/.claude/settings.json`) and of Antigravity (`~/.gemini/antigravity-cli/settings.json`) to its bridge scripts in `<data>/usage/`, keeping any earlier command (it still runs, and its output is shown). A settings file that is not valid JSON is left unchanged, a CLI that never ran here gets no settings, and an attached status line is not rewritten. An Orchestrator on Cursor or Antigravity runs in `%TEMP%\cortex-orchestrators\<session>`, a folder of its own that Cortex removes when the session ends; for Antigravity it holds the session's MCP credential while the session runs, since agy reads MCP servers only from a file and expands no variable.
 
 "`PATH`" below is Cortex's own `PATH` followed by the machine's and the user's `PATH` as the registry holds them at each lookup (see [Environment variables](#environment-variables)).
 
@@ -222,7 +226,7 @@ The window creates only Claude Code agents. Codex and OpenCode agents are create
 
 ## Uninstall and cleanup
 
-**Installed with the setup.** Close Cortex, then uninstall "Cortex" from Settings → Apps → Installed apps (or run `uninstall.exe` in the install folder). The uninstaller removes `cortex-desktop.exe`, `uninstall.exe`, the Start Menu and desktop shortcuts and the Settings entry. It keeps the Cortex data directory and everything in it. Its checkbox "Delete the application data" removes only `%APPDATA%\dev.cortex.desktop` and `%LOCALAPPDATA%\dev.cortex.desktop` (the WebView2 profile: browser cache), never `%LOCALAPPDATA%\Cortex`. To remove your Cortex data as well, delete the files in the table below after uninstalling.
+**Installed with the setup.** Close Cortex, then uninstall "Cortex" from Settings → Apps → Installed apps (or run `uninstall.exe` in the install folder). The uninstaller removes `cortex-desktop.exe`, `cortex.exe`, `uninstall.exe`, the Start Menu and desktop shortcuts and the Settings entry. It keeps the Cortex data directory and everything in it. Its checkbox "Delete the application data" removes only `%APPDATA%\dev.cortex.desktop` and `%LOCALAPPDATA%\dev.cortex.desktop` (the WebView2 profile: browser cache), never `%LOCALAPPDATA%\Cortex`. To remove your Cortex data as well, delete the files in the table below after uninstalling.
 
 **Source build.** A source build installs nothing: no registry entries, no services, no shortcuts. Cleanup means deleting folders. Close Cortex first (Task Manager should show no `cortex-desktop.exe`); closing the window stops running agents.
 

@@ -16,6 +16,56 @@ impl Timestamp {
     }
 
     /// RFC 3339 in UTC with millisecond precision, e.g. `2026-10-03T21:05:09.042Z`.
+    /// `YYYY-MM-DDTHH:MM:SS[.fraction](Z|±HH:MM)`; `None` for anything else.
+    pub fn parse_rfc3339(text: &str) -> Option<Self> {
+        let digits = |from: usize, to: usize| {
+            text.get(from..to)
+                .filter(|part| part.bytes().all(|byte| byte.is_ascii_digit()))
+                .and_then(|part| part.parse::<i64>().ok())
+        };
+        let separator = |at: usize, allowed: &[u8]| {
+            text.as_bytes()
+                .get(at)
+                .filter(|byte| allowed.contains(byte))
+        };
+        separator(4, b"-")?;
+        separator(7, b"-")?;
+        separator(10, b"Tt ")?;
+        separator(13, b":")?;
+        separator(16, b":")?;
+        let (year, month, day) = (digits(0, 4)?, digits(5, 7)?, digits(8, 10)?);
+        let (hour, minute, second) = (digits(11, 13)?, digits(14, 16)?, digits(17, 19)?);
+        if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+            return None;
+        }
+        let mut rest = text.get(19..)?;
+        let mut millis = 0;
+        if let Some(fraction) = rest.strip_prefix('.') {
+            let length = fraction.bytes().take_while(u8::is_ascii_digit).count();
+            if length == 0 {
+                return None;
+            }
+            millis = format!("{:0<3}", &fraction[..length.min(3)]).parse().ok()?;
+            rest = &fraction[length..];
+        }
+        let offset_minutes = match rest {
+            "Z" | "z" => 0,
+            _ => {
+                let sign = match rest.get(..1)? {
+                    "+" => 1,
+                    "-" => -1,
+                    _ => return None,
+                };
+                let (hours, minutes) = rest.get(1..)?.split_once(':')?;
+                sign * (hours.parse::<i64>().ok()? * 60 + minutes.parse::<i64>().ok()?)
+            }
+        };
+        let seconds =
+            days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second.min(59)
+                - offset_minutes * 60;
+        Some(Self(seconds * 1000 + millis))
+    }
+
     pub fn to_rfc3339(self) -> String {
         let seconds = self.0.div_euclid(1000);
         let millis = self.0.rem_euclid(1000);
@@ -51,9 +101,41 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
+/// The inverse of [`civil_from_days`] (same source).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = year - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let month_index = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_what_providers_report() {
+        let at = |text| Timestamp::parse_rfc3339(text).map(Timestamp::as_unix_millis);
+        assert_eq!(at("2026-10-03T23:42:11.047Z"), Some(1_791_070_931_047));
+        assert_eq!(
+            at("2026-10-03T23:42:11.047123+00:00"),
+            Some(1_791_070_931_047)
+        );
+        assert_eq!(at("2026-10-03T20:42:11-03:00"), Some(1_791_070_931_000));
+        assert_eq!(at("2000-02-29T00:00:00Z"), Some(951_782_400_000));
+        for bad in [
+            "",
+            "soon",
+            "2026-10-03",
+            "2026-13-03T00:00:00Z",
+            "2026-10-03T23:42:11",
+        ] {
+            assert_eq!(at(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn formats_rfc3339_in_utc() {

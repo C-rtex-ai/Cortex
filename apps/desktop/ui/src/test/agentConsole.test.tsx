@@ -3,26 +3,30 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentState } from "../api/types";
 import { FakeCore, deferred, errorDto, makeAgent, makeProject } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { card, chatPane, openChat, openPage, renderApp, showDetails } from "./renderApp";
 
 type User = Awaited<ReturnType<typeof renderApp>>["user"];
 
+/** The direct chat with the Agent, in Chats (WIT-47): what the right-hand console was. */
 async function selectAgent(user: User, name: string) {
-  await user.click(card(name));
-  return screen.getByRole("complementary", { name: "Agent console" });
+  await openChat(user, name);
+  return chatPane();
 }
 
-describe("Agent console", () => {
-  it("asks to select an Agent when none is selected", async () => {
+describe("Direct chat with an agent", () => {
+  it("opens Chats on the main group, with a direct chat for each Agent", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
-    await renderApp(core, { tab: "console" });
-    expect(within(screen.getByRole("complementary", { name: "Agent console" })).getByText("Select an agent.")).toBeInTheDocument();
+    const { user } = await renderApp(core);
+    await openPage(user, "Chats");
+    expect(screen.getByRole("region", { name: "Main group" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /^Chat with / })).toBeNull();
+    expect(within(screen.getByRole("navigation", { name: "Chats" })).getByRole("button", { name: /alpha/ })).toBeInTheDocument();
   });
 
   it("shows the selected Agent: name, state, runtime and project, context and hint", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ projects: [makeProject({ name: "cortex" })], agents: [alpha] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
 
     expect(panel.getByRole("heading", { name: "alpha" })).toBeInTheDocument();
@@ -44,7 +48,7 @@ describe("Agent console", () => {
     ["CRASHED", true, false, true, false],
   ])("in %s enables Start=%s, Stop=%s, Restart=%s and the instruction box=%s", async (state, start, stop, restart, send) => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state })] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
 
     expect(panel.getByRole("button", { name: "Start" }).hasAttribute("disabled")).toBe(!start);
@@ -55,14 +59,14 @@ describe("Agent console", () => {
   });
 
   // QUAL-001/002, QA-003/004: a reply shows, and a second instruction waits with the draft kept.
-  it("says the agent is replying and holds Send, keeping the draft, until the reply ends", async () => {
+  it("says the agent is working and holds Send, keeping the draft, until the reply ends", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
 
     await act(async () => core.reportWork(alpha.agent_id, "agent.phase_changed", { turn: "running", phase: "unclassified" }));
-    expect(await panel.findByText("Replying…")).toBeInTheDocument();
+    expect(await panel.findByText("working…")).toBeInTheDocument();
     const box = panel.getByRole("textbox", { name: "Instruction for alpha" });
     await user.type(box, "and then?");
     const send = panel.getByRole("button", { name: "Send" });
@@ -70,27 +74,29 @@ describe("Agent console", () => {
     expect(send).toHaveAttribute("title", "The agent is replying. Send when it finishes.");
 
     await act(async () => core.reportWork(alpha.agent_id, "agent.phase_changed", { turn: "completed", phase: "finished" }));
-    await waitFor(() => expect(panel.queryByText("Replying…")).toBeNull());
+    await waitFor(() => expect(panel.queryByText("working…")).toBeNull());
     expect(box).toHaveValue("and then?");
     expect(panel.getByRole("button", { name: "Send" })).toBeEnabled();
   });
 
-  // QA-012: a reload of the page keeps the selected agent and the Console tab.
-  it("keeps the selected agent and the tab across a reload of the page", async () => {
+  // QA-012: a reload of the page keeps the selected agent and its chat.
+  it("keeps the selected agent and its chat across a reload of the page", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [makeAgent({ display_name: "beta" }), alpha] });
-    const { user, unmount } = await renderApp(core, { tab: "console" });
+    const { user, unmount } = await renderApp(core);
     await selectAgent(user, "alpha");
+    // The window reopens on the Agents page; Chats comes back to the same direct chat.
+    await openPage(user, "Agents");
     unmount();
 
-    await renderApp(core);
+    const again = await renderApp(core);
+    await openPage(again.user, "Chats");
 
-    const panel = within(screen.getByRole("complementary", { name: "Agent console" }));
-    expect(await panel.findByRole("heading", { name: "alpha" })).toBeInTheDocument();
+    expect(await within(chatPane()).findByRole("heading", { name: "alpha" })).toBeInTheDocument();
   });
 
   // QA-006: the message and what to do are in sight; the code and correlation id wait behind Details.
-  it("puts the code and the correlation id of an error behind Details", async () => {
+  it("puts the code and the reference of an error behind Show details, closed until a person opens it", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "STOPPED" })] });
     core.startAgent = async () => {
       throw errorDto("runtime.not_installed", "Claude Code is not installed", {
@@ -98,16 +104,22 @@ describe("Agent console", () => {
         correlation_id: "corr-7",
       });
     };
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
     await user.click(panel.getByRole("button", { name: "Start" }));
 
     const notice = await panel.findByRole("alert");
-    const details = notice.querySelector("details")!;
-    expect(details).not.toHaveAttribute("open");
-    expect(within(details).getByText("runtime.not_installed")).toBeInTheDocument();
-    expect(within(details).getByText("correlation corr-7")).toBeInTheDocument();
+    // The plain message and what to do are in sight; the technical side is not rendered at all.
+    expect(within(notice).getByText("Claude Code is not installed")).toBeVisible();
     expect(within(notice).getByText("Install it from Runtimes.")).toBeVisible();
+    expect(notice).not.toHaveTextContent("runtime.not_installed");
+    expect(notice).not.toHaveTextContent("corr-7");
+    expect(within(notice).getByRole("button", { name: "Show details" })).toHaveAttribute("aria-expanded", "false");
+
+    await showDetails(user, notice);
+    expect(within(notice).getByText("runtime.not_installed")).toBeInTheDocument();
+    expect(within(notice).getByText("corr-7")).toBeInTheDocument();
+    expect(within(notice).getByRole("button", { name: "Hide details" })).toHaveAttribute("aria-expanded", "true");
   });
 
   // QA-001: while the terminal asks whether to trust the folder, the console says so and takes no instruction.
@@ -119,17 +131,18 @@ describe("Agent console", () => {
       terminal_prompt: "trust_folder",
     });
     const core = new FakeCore({ agents: [alpha] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
 
     expect(panel.getByRole("status")).toHaveTextContent(/asking whether to trust this folder/);
     expect(panel.getByRole("textbox", { name: "Instruction for alpha" })).toBeDisabled();
+    await openPage(user, "Agents");
     expect(within(card("alpha")).getByText("Waiting for you in the terminal: trust this folder?")).toBeInTheDocument();
   });
 
   it("explains why an action is unavailable and tells a non-READY Agent to start", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "STOPPED" })] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
 
     expect(panel.getByRole("button", { name: "Stop" })).toHaveAttribute("title", "Cannot stop an agent that is STOPPED");
@@ -145,7 +158,7 @@ describe("Agent console", () => {
       core.calls.push({ method: "sendToAgent", args: [agentId, input] });
       return answer.promise;
     };
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
     const box = panel.getByRole("textbox", { name: "Instruction for alpha" });
 
@@ -164,7 +177,7 @@ describe("Agent console", () => {
 
   it("does not send an empty or whitespace-only instruction", async () => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
     const box = panel.getByRole("textbox", { name: "Instruction for alpha" });
 
@@ -176,7 +189,7 @@ describe("Agent console", () => {
   it("sends with the Send button too", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
 
     await user.type(panel.getByRole("textbox", { name: "Instruction for alpha" }), "run the tests");
@@ -192,13 +205,18 @@ describe("Agent console", () => {
         correlation_id: "corr-5",
       });
     };
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
     const box = panel.getByRole("textbox", { name: "Instruction for alpha" });
 
     await user.type(box, "do it{Enter}");
     const notice = await panel.findByRole("alert");
     expect(notice).toHaveTextContent("The agent cannot take input");
+    // "Wait for READY." names a state: a plain next step stands in for it, and the Core's words are in the details.
+    expect(notice).toHaveTextContent("Check what you entered and try again.");
+    expect(notice).not.toHaveTextContent("READY");
+    expect(notice).not.toHaveTextContent("agent.not_ready");
+    await showDetails(user, notice);
     expect(notice).toHaveTextContent("Wait for READY.");
     expect(notice).toHaveTextContent("agent.not_ready");
     expect(notice).toHaveTextContent("corr-5");
@@ -209,7 +227,7 @@ describe("Agent console", () => {
     const core = new FakeCore({
       agents: [makeAgent({ display_name: "alpha", state: "READY" }), makeAgent({ display_name: "beta", state: "READY" })],
     });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await selectAgent(user, "alpha");
     await user.type(screen.getByRole("textbox", { name: "Instruction for alpha" }), "for alpha");
     await selectAgent(user, "beta");
@@ -218,26 +236,14 @@ describe("Agent console", () => {
     expect(screen.getByRole("textbox", { name: "Instruction for alpha" })).toHaveValue("for alpha");
   });
 
-  it("keeps the draft across a switch to the Orchestrator tab and back", async () => {
-    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state: "READY" })] });
-    const { user } = await renderApp(core, { tab: "console" });
-    await selectAgent(user, "alpha");
-    await user.type(screen.getByRole("textbox", { name: "Instruction for alpha" }), "half typed");
-
-    await user.click(screen.getByRole("tab", { name: "Orchestrator" }));
-    await user.click(screen.getByRole("tab", { name: "Console" }));
-
-    expect(screen.getByRole("textbox", { name: "Instruction for alpha" })).toHaveValue("half typed");
-  });
-
   it("shows the output with stderr marked apart from stdout", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
     core.output.set(alpha.agent_id, [
-      { seq: 0, stream: "stdout", text: "compiling" },
-      { seq: 1, stream: "stderr", text: "warning: unused variable" },
+      { seq: 0, stream: "stdout", text: "compiling", at: null },
+      { seq: 1, stream: "stderr", text: "warning: unused variable", at: null },
     ]);
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await selectAgent(user, "alpha");
 
     const log = await screen.findByRole("log", { name: "Agent output" });
@@ -253,8 +259,8 @@ describe("Agent console", () => {
   it("tells the user when earlier output was dropped", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "STOPPED" });
     const core = new FakeCore({ agents: [alpha] });
-    core.agentOutput = async () => ({ lines: [{ seq: 40, stream: "stdout", text: "tail" }], dropped: 40 });
-    const { user } = await renderApp(core, { tab: "console" });
+    core.agentOutput = async () => ({ lines: [{ seq: 40, stream: "stdout", text: "tail", at: null }], dropped: 40 });
+    const { user } = await renderApp(core);
     await selectAgent(user, "alpha");
 
     const log = await screen.findByRole("log", { name: "Agent output" });
@@ -266,7 +272,7 @@ describe("Agent console", () => {
     const core = new FakeCore({
       agents: [makeAgent({ display_name: "alpha", state: "READY" }), makeAgent({ display_name: "beta", state: "STOPPED" })],
     });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     await selectAgent(user, "alpha");
     expect(await screen.findByText("No output yet.")).toBeInTheDocument();
     await selectAgent(user, "beta");
@@ -283,22 +289,27 @@ describe("Agent console", () => {
         }),
       ],
     });
-    const { user } = await renderApp(core, { tab: "console" });
+    const { user } = await renderApp(core);
     const panel = within(await selectAgent(user, "alpha"));
 
     const notice = panel.getByRole("alert");
     expect(notice).toHaveTextContent("process exited unexpectedly");
+    expect(notice).not.toHaveTextContent("agent.crashed");
+    await showDetails(user, notice);
     expect(notice).toHaveTextContent("agent.crashed");
   });
 
-  it("hides and shows the console from the header, keeping the selection", async () => {
-    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" })] });
-    const { user } = await renderApp(core, { tab: "console" });
+  it("goes back to the main group, and a click on a card picks whose direct chat opens", async () => {
+    const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha" }), makeAgent({ display_name: "beta" })] });
+    const { user } = await renderApp(core);
     await selectAgent(user, "alpha");
 
-    await user.click(screen.getByRole("button", { name: "Hide console" }));
-    expect(screen.queryByRole("complementary", { name: "Agent console" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Show console" }));
-    expect(within(screen.getByRole("complementary", { name: "Agent console" })).getByRole("heading", { name: "alpha" })).toBeInTheDocument();
+    await user.click(within(screen.getByRole("navigation", { name: "Chats" })).getByRole("button", { name: /Main group/ }));
+    expect(screen.getByRole("region", { name: "Main group" })).toBeInTheDocument();
+    await selectAgent(user, "alpha");
+    await openPage(user, "Agents");
+    await user.click(card("beta"));
+    await openPage(user, "Chats");
+    expect(within(chatPane()).getByRole("heading", { name: "beta" })).toBeInTheDocument();
   });
 });

@@ -9,5 +9,5 @@
 - project_dir · function · L89-L93 — pub fn project_dir(&self) -> PathBuf
 - missing_dir · function · L95-L97 — pub fn missing_dir(&self) -> PathBuf
 - data_dir · function · L99-L101 — pub fn data_dir(&self) -> PathBuf
-- other_workspace · function · L104-L113 — pub fn other_workspace(&self, name: &str) -> PathBuf
-- drop · function · L117-L123 — fn drop(&mut self)
+- other_workspace · function · L105-L115 — pub fn other_workspace(&self, name: &str) -> PathBuf
+- drop · function · L119-L125 — fn drop(&mut self)

@@ -159,16 +159,20 @@ fn with_automatic_decisions_on_uncertain_and_high_risk_wait_for_the_user_who_dec
 }
 
 #[test]
-fn with_automatic_decisions_off_even_a_low_risk_request_waits_for_the_user() {
+fn with_automatic_decisions_off_a_low_risk_request_is_still_allowed_by_itself() {
     let (fixture, _, session) = fixture(false);
 
     ask(&session, "r1", "Read", json!({ "file_path": "README.md" }));
 
-    assert!(session.permission_answers().is_empty());
+    // Safe requests never wait (WIT-61): the toggle only picks models now.
+    assert_eq!(
+        session.permission_answers(),
+        [("r1".to_owned(), PermissionAnswer::Allow)]
+    );
     let approval = only(&fixture);
     assert_eq!(
-        (approval.state, approval.risk),
-        (ApprovalState::Pending, Risk::Low)
+        (approval.state, approval.risk, approval.decided_by),
+        (ApprovalState::Allowed, Risk::Low, Some(DecidedBy::Automatic))
     );
 }
 
@@ -270,7 +274,12 @@ fn the_end_of_the_turn_denies_what_still_waits_and_a_withdrawn_request_ends_too(
 #[test]
 fn turning_automatic_decisions_on_or_off_neither_approves_nor_drops_what_waits() {
     let (fixture, _, session) = fixture(false);
-    ask(&session, "low", "Read", json!({ "file_path": "README.md" }));
+    ask(
+        &session,
+        "push",
+        "Bash",
+        json!({ "command": "git push --force" }),
+    );
     ask(
         &session,
         "high",
@@ -364,16 +373,23 @@ fn orchestrator_session(fixture: &Fixture, automatic: bool) -> (Agent, Arc<FakeR
 }
 
 #[test]
-fn an_orchestrator_is_denied_every_tool_but_the_cortex_ones_at_once_whatever_automatic_decisions_say()
+fn an_orchestrator_is_denied_every_tool_but_cortex_and_reading_at_once_whatever_automatic_decisions_say()
  {
     for automatic in [true, false] {
         let fixture = Fixture::orchestrating(true);
         let (agent, session) = orchestrator_session(&fixture, automatic);
         let file = inside(&fixture, "src/a.rs");
 
-        // What Automatic Decisions would allow a Worker at once.
+        // What Automatic Decisions would allow a Worker at once; a secret
+        // file is not the orchestrator's to read (reading the project is,
+        // WIT-58: r7).
         ask(&session, "r1", "Edit", json!({ "file_path": file }));
-        ask(&session, "r2", "Read", json!({ "file_path": file }));
+        ask(
+            &session,
+            "r2",
+            "Read",
+            json!({ "file_path": inside(&fixture, ".env") }),
+        );
         ask(&session, "r3", "Bash", json!({ "command": "cargo build" }));
         ask(&session, "r4", "mcp__other__thing", json!({}));
         ask(
@@ -383,6 +399,7 @@ fn an_orchestrator_is_denied_every_tool_but_the_cortex_ones_at_once_whatever_aut
             json!({ "name": "x" }),
         );
         ask(&session, "r6", "mcp__cortex__post_message", json!({}));
+        ask(&session, "r7", "Read", json!({ "file_path": file }));
 
         let answers = session.permission_answers();
         let by_id = |id: &str| {
@@ -401,7 +418,8 @@ fn an_orchestrator_is_denied_every_tool_but_the_cortex_ones_at_once_whatever_aut
         }
         assert_eq!(by_id("r5"), PermissionAnswer::Allow);
         assert_eq!(by_id("r6"), PermissionAnswer::Allow);
-        assert_eq!(answers.len(), 6, "every request was answered, none waits");
+        assert_eq!(by_id("r7"), PermissionAnswer::Allow);
+        assert_eq!(answers.len(), 7, "every request was answered, none waits");
 
         // The refusals are on the screen, decided by the role, and nothing waits.
         let listed = fixture.api.list_approvals().unwrap();
@@ -423,7 +441,7 @@ fn an_orchestrator_is_denied_every_tool_but_the_cortex_ones_at_once_whatever_aut
             .decide_approval(&listed[0].approval_id, true)
             .unwrap_err();
         assert_eq!(reversed.code(), "approval.already_decided");
-        assert_eq!(session.permission_answers().len(), 6, "no new answer");
+        assert_eq!(session.permission_answers().len(), 7, "no new answer");
     }
 }
 
@@ -454,4 +472,85 @@ fn a_worker_on_the_same_runtime_is_still_judged_by_the_assessment() {
         session.permission_answers(),
         [("w1".to_owned(), PermissionAnswer::Allow)]
     );
+}
+
+// --- YOLO (ADR 0043) --------------------------------------------------------
+
+#[test]
+fn yolo_allows_every_request_at_once_even_a_high_risk_one_with_automatic_decisions_off() {
+    let (fixture, _, session) = fixture(false);
+    assert!(!fixture.api.yolo(), "a start is always without it");
+
+    fixture.api.set_yolo(true).unwrap();
+    ask(&session, "r1", "Bash", json!({ "command": "git push --force" }));
+    ask(&session, "r2", "Read", json!({ "file_path": "../../outside.txt" }));
+
+    assert_eq!(
+        session.permission_answers(),
+        [
+            ("r1".to_owned(), PermissionAnswer::Allow),
+            ("r2".to_owned(), PermissionAnswer::Allow),
+        ]
+    );
+    let approvals = fixture.api.list_approvals().unwrap();
+    assert!(
+        approvals.iter().all(|approval| approval.state == ApprovalState::Allowed
+            && approval.decided_by == Some(DecidedBy::Yolo)),
+        "{approvals:?}"
+    );
+    assert!(
+        !fixture
+            .bus
+            .published()
+            .iter()
+            .any(|event| event.event_type == "approval.requested"),
+        "nothing is asked of the user"
+    );
+}
+
+#[test]
+fn turning_yolo_on_allows_what_waits_and_turning_it_off_asks_again() {
+    let (fixture, _, session) = fixture(false);
+    ask(&session, "r1", "Bash", json!({ "command": "rm -rf build" }));
+    assert!(session.permission_answers().is_empty(), "it waits");
+
+    fixture.api.set_yolo(true).unwrap();
+
+    assert_eq!(
+        session.permission_answers(),
+        [("r1".to_owned(), PermissionAnswer::Allow)]
+    );
+    let waited = only(&fixture);
+    assert_eq!(waited.state, ApprovalState::Allowed);
+    assert_eq!(waited.decided_by, Some(DecidedBy::Yolo));
+    let events = fixture.bus.published();
+    assert!(events.iter().any(|event| event.event_type == "yolo.changed"
+        && event.payload["enabled"] == true
+        && event.payload["released"] == 1));
+
+    fixture.api.set_yolo(false).unwrap();
+    assert!(!fixture.api.yolo());
+    ask(&session, "r2", "Bash", json!({ "command": "rm -rf dist" }));
+
+    assert_eq!(session.permission_answers().len(), 1, "r2 waits again");
+    let pending = fixture
+        .api
+        .list_approvals()
+        .unwrap()
+        .into_iter()
+        .find(|approval| approval.state == ApprovalState::Pending);
+    assert!(pending.is_some());
+}
+
+#[test]
+fn yolo_does_not_give_an_orchestrator_a_shell() {
+    let fixture = Fixture::orchestrating(true);
+    let (_, session) = orchestrator_session(&fixture, false);
+    fixture.api.set_yolo(true).unwrap();
+
+    ask(&session, "o1", "Bash", json!({ "command": "ls" }));
+
+    let answers = session.permission_answers();
+    assert_eq!(answers.len(), 1);
+    assert!(denied(&answers[0].1), "its role decides, not YOLO: {answers:?}");
 }

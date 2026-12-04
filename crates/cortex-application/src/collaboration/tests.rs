@@ -63,6 +63,7 @@ fn named(fixture: &Fixture, name: &str, runtime_id: &str) -> Agent {
             runtime_id: runtime_id.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap()
 }
@@ -145,6 +146,8 @@ fn request(fixture: &Fixture, to: &Agent, kind: MessageKind, body: &str) -> Post
             agent_id: to.agent_id().clone(),
         },
         kind,
+        topic: Default::default(),
+        task_id: None,
         action: None,
         body: body.to_owned(),
         reply_to: None,
@@ -164,40 +167,130 @@ fn standing_of(view: &CollaborationView, agent: &Agent) -> Standing {
 // --- the switch -------------------------------------------------------------
 
 #[test]
-fn a_person_turns_a_project_on_once_and_the_skill_is_put_on_disk() {
+fn a_project_is_on_from_its_creation_and_its_skill_is_set_up_once() {
     let fixture = fixture();
     let project = fixture.project();
 
-    let off = fixture
+    let on = fixture
         .api
         .get_collaboration_as(&user(), project.project_id())
         .unwrap();
-    assert!(!off.enabled);
-    assert_eq!(off.problem, None);
-    assert_eq!(off.skill_name, "cortex-collaboration");
-
-    let on = turn_on(&fixture);
     assert!(on.enabled);
-    assert_eq!(fixture.collaboration_assets.installs(), 1);
+    assert_eq!(on.problem, None);
+    assert_eq!(on.skill_name, "cortex-collaboration");
+    assert_eq!(
+        fixture.collaboration_assets.installs(),
+        1,
+        "set up at its creation"
+    );
+
     let again = turn_on(&fixture);
     assert!(again.enabled);
+    assert_eq!(
+        fixture.collaboration_assets.installs(),
+        2,
+        "checked again, not on again"
+    );
 
     let changed = events(&fixture, event_types::COLLABORATION_CHANGED);
-    assert_eq!(changed.len(), 1, "turning it on twice changes nothing");
+    assert_eq!(
+        changed.len(),
+        1,
+        "on once, at its creation: turning it on again changes nothing"
+    );
     assert_eq!(
         changed[0].payload["project_id"],
         project.project_id().as_str()
     );
     assert_eq!(changed[0].payload["enabled"], true);
 
-    let off = fixture
-        .api
-        .set_collaboration_as(&user(), project.project_id(), false)
-        .unwrap();
-    assert!(!off.enabled);
+    assert_eq!(
+        refused(
+            fixture
+                .api
+                .set_collaboration_as(&user(), project.project_id(), false)
+        ),
+        "collaboration.always_on"
+    );
+    assert!(
+        fixture
+            .api
+            .get_collaboration_as(&user(), project.project_id())
+            .unwrap()
+            .enabled
+    );
     assert_eq!(
         events(&fixture, event_types::COLLABORATION_CHANGED).len(),
-        2
+        1,
+        "a refused change publishes nothing"
+    );
+}
+
+#[test]
+fn a_start_sets_up_every_project_and_says_what_it_repaired() {
+    let fixture = fixture();
+    fixture.collaboration_assets.fail_install(true);
+    let project = fixture.project();
+    let off = fixture
+        .api
+        .get_collaboration_as(&user(), project.project_id())
+        .unwrap();
+    assert!(!off.enabled, "its setup failed when it was created");
+
+    fixture.collaboration_assets.fail_install(false);
+    fixture.collaboration_assets.repaired(true);
+    fixture
+        .api
+        .keep_collaboration_on_all(&CorrelationId::generate(&SequentialIds::new("start")));
+
+    assert!(
+        fixture
+            .api
+            .get_collaboration_as(&user(), project.project_id())
+            .unwrap()
+            .enabled
+    );
+    let changed = events(&fixture, event_types::COLLABORATION_CHANGED);
+    let last = changed.last().unwrap();
+    assert_eq!(last.payload["project_id"], project.project_id().as_str());
+    assert_eq!(last.payload["skill_repaired"], true);
+
+    // Already on: the next start checks the skill and announces nothing.
+    fixture.collaboration_assets.repaired(false);
+    fixture
+        .api
+        .keep_collaboration_on_all(&CorrelationId::generate(&SequentialIds::new("start")));
+    assert_eq!(
+        events(&fixture, event_types::COLLABORATION_CHANGED).len(),
+        changed.len()
+    );
+}
+
+#[test]
+fn a_setup_that_fails_is_logged_and_leaves_the_project_off_saying_why() {
+    let fixture = fixture();
+    fixture.collaboration_assets.missing_cli(true);
+    let project = fixture.project();
+    fixture
+        .api
+        .keep_collaboration_on_all(&CorrelationId::generate(&SequentialIds::new("start")));
+
+    let view = fixture
+        .api
+        .get_collaboration_as(&user(), project.project_id())
+        .unwrap();
+    assert!(!view.enabled);
+    assert_eq!(
+        view.problem.map(|(code, _)| code),
+        Some("collaboration.cli_missing")
+    );
+    assert!(
+        fixture
+            .log
+            .records()
+            .iter()
+            .any(|record| record.event == "collaboration.setup_failed"),
+        "the failure is in the log"
     );
 }
 
@@ -319,10 +412,113 @@ fn a_session_started_after_the_switch_gets_the_skill_first_and_the_command_on_it
     assert!(view.participants[0].can_message);
 }
 
+const ORCHESTRATOR: &str = "orchestrator-collab";
+
+/// A fixture whose runtimes include an orchestrating one that runs the command.
+fn fixture_with_orchestrator() -> Fixture {
+    let base = FakeRuntime::orchestrating(ORCHESTRATOR).capabilities();
+    let runtime = FakeRuntime::declaring(
+        ORCHESTRATOR,
+        cortex_domain::runtime::RuntimeCapabilities {
+            skills: true,
+            cortex_cli: true,
+            ..base
+        },
+    );
+    Fixture::with_mcp_runtimes(registry().with_runtime(runtime))
+}
+
+/// A started Orchestrator of the project.
+fn started_orchestrator(fixture: &Fixture, name: &str) -> Agent {
+    let boss = fixture
+        .api
+        .create_agent(CreateAgentRequest {
+            display_name: name.to_owned(),
+            project_id: fixture.project().project_id().clone(),
+            runtime_id: ORCHESTRATOR.to_owned(),
+            config: BTreeMap::new(),
+            interaction: InteractionMode::Structured,
+            role: cortex_domain::agent::AgentRole::Orchestrator,
+        })
+        .unwrap();
+    fixture.api.start_agent(boss.agent_id()).unwrap()
+}
+
 #[test]
-fn a_session_started_before_the_switch_says_it_needs_a_restart_and_joins_after_one() {
+fn an_orchestrator_has_no_shell_so_it_never_gets_the_command_but_its_workers_see_it() {
+    let fixture = fixture_with_orchestrator();
+    turn_on(&fixture);
+    let project = fixture.project();
+    let boss = started_orchestrator(&fixture, "Boss");
+    let worker = started(&fixture, "Worker");
+
+    let environment = &fixture.runtimes.fake(ORCHESTRATOR).environments()[0];
+    assert!(
+        environment.iter().all(|(name, _)| name != "PATH"),
+        "no command folder for it: {environment:?}"
+    );
+    assert!(fixture.runtimes.fake(ORCHESTRATOR).skills()[0].is_empty());
+    let view = fixture
+        .api
+        .get_collaboration_as(&user(), project.project_id())
+        .unwrap();
+    assert_eq!(view.participants.len(), 2, "{view:?}");
+    assert_eq!(standing_of(&view, &boss), Standing::Coordinator);
+    // The worker it created reaches it: this is what its report goes to.
+    let peers = fixture.api.list_peers_as(&as_agent(&worker), None).unwrap();
+    assert_eq!(peers.peers.len(), 1, "{peers:?}");
+    let seen = &peers.peers[0];
+    assert_eq!(seen.agent_id, *boss.agent_id());
+    assert_eq!(seen.standing.as_str(), "orchestrator");
+    assert!(seen.can_message, "it runs, and reads by the MCP tool");
+    assert!(!seen.can_delegate, "it only coordinates");
+    // And the Orchestrator sees its worker.
+    let boss_peers = fixture.api.list_peers_as(&as_agent(&boss), None).unwrap();
+    assert_eq!(boss_peers.peers.len(), 1);
+    assert_eq!(boss_peers.peers[0].agent_id, *worker.agent_id());
+    // A task is never delegated to it.
+    assert_eq!(
+        refused(delegate(&fixture, &worker, &boss)),
+        "task.agent_not_eligible"
+    );
+}
+
+#[test]
+fn a_worker_can_message_the_orchestrator_that_created_it_and_a_status_wakes_the_idle_one() {
+    let fixture = fixture_with_orchestrator();
+    turn_on(&fixture);
+    let boss = started_orchestrator(&fixture, "Boss");
+    let worker = started(&fixture, "Worker");
+    let boss_session = fixture.runtimes.fake(ORCHESTRATOR).sessions()[0].clone();
+
+    // `cortex send --to <boss>` is this call, with the kind the command defaults to.
+    fixture
+        .api
+        .post_message_as(
+            &as_agent(&worker),
+            request(&fixture, &boss, MessageKind::Status, "parser reviewed: 2 panics"),
+        )
+        .unwrap();
+    settle(&fixture);
+
+    let inputs = boss_session.inputs();
+    assert_eq!(inputs.len(), 1, "an idle orchestrator follows its workers: {inputs:?}");
+    assert!(inputs[0].contains("1 message from other agents wait in your inbox"));
+    assert!(!inputs[0].contains("panics"), "a wake never carries a body");
+    let read = fixture
+        .api
+        .read_messages_as(&as_agent(&boss), ReadMessagesRequest::default())
+        .unwrap();
+    assert_eq!(read.messages.len(), 1);
+}
+
+#[test]
+fn a_session_started_before_the_setup_says_it_needs_a_restart_and_joins_after_one() {
     let fixture = fixture();
+    // The project's setup fails when it is created, so the first session has no command.
+    fixture.collaboration_assets.fail_install(true);
     let a = started(&fixture, "A");
+    fixture.collaboration_assets.fail_install(false);
     let view = turn_on(&fixture);
     assert_eq!(standing_of(&view, &a), Standing::NeedsRestart);
     assert!(
@@ -344,7 +540,7 @@ fn a_session_started_before_the_switch_says_it_needs_a_restart_and_joins_after_o
 }
 
 #[test]
-fn turning_it_off_gives_the_next_session_neither_and_a_stopped_agent_is_not_running() {
+fn turning_it_off_is_refused_and_the_next_session_still_gets_the_skill_and_the_command() {
     let fixture = fixture();
     turn_on(&fixture);
     let a = named(&fixture, "A", COLLAB);
@@ -354,16 +550,20 @@ fn turning_it_off_gives_the_next_session_neither_and_a_stopped_agent_is_not_runn
         .unwrap();
     assert_eq!(standing_of(&view, &a), Standing::NotRunning);
 
-    fixture
-        .api
-        .set_collaboration_as(&user(), fixture.project().project_id(), false)
-        .unwrap();
+    assert_eq!(
+        refused(
+            fixture
+                .api
+                .set_collaboration_as(&user(), fixture.project().project_id(), false)
+        ),
+        "collaboration.always_on"
+    );
     fixture.api.start_agent(a.agent_id()).unwrap();
 
     let runtime = fixture.runtimes.fake(COLLAB);
-    assert!(runtime.skills()[0].is_empty());
+    assert_eq!(runtime.skills()[0][0].name, "cortex-collaboration");
     assert!(
-        !runtime.environments()[0]
+        runtime.environments()[0]
             .iter()
             .any(|(name, _)| name == "PATH"),
         "{:?}",
@@ -411,6 +611,7 @@ fn a_terminal_agent_does_not_join() {
             runtime_id: "term".to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Terminal,
+            role: Default::default(),
         })
         .unwrap();
 
@@ -440,6 +641,7 @@ fn an_agent_sees_the_peers_of_its_own_project_and_who_it_can_reach() {
             runtime_id: COLLAB.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap();
     fixture.api.start_agent(stranger.agent_id()).unwrap();
@@ -474,8 +676,9 @@ fn an_agent_sees_the_peers_of_its_own_project_and_who_it_can_reach() {
 }
 
 #[test]
-fn an_agent_of_a_project_with_collaboration_off_sees_no_peers_but_the_person_still_does() {
+fn an_agent_of_a_project_whose_setup_failed_sees_no_peers_but_the_person_still_does() {
     let fixture = fixture();
+    fixture.collaboration_assets.fail_install(true);
     let a = started(&fixture, "A");
     started(&fixture, "B");
 
@@ -782,6 +985,8 @@ fn a_delegation_whose_outcome_cannot_be_recorded_does_not_run() {
 #[test]
 fn only_an_agent_of_a_collaborating_project_delegates_and_only_to_a_running_peer_of_its_own() {
     let fixture = fixture();
+    // A project whose setup failed does not collaborate, so it delegates nothing.
+    fixture.collaboration_assets.fail_install(true);
     let a = started(&fixture, "A");
     let b = started(&fixture, "B");
     assert_eq!(
@@ -789,6 +994,7 @@ fn only_an_agent_of_a_collaborating_project_delegates_and_only_to_a_running_peer
         "collaboration.disabled"
     );
 
+    fixture.collaboration_assets.fail_install(false);
     turn_on(&fixture);
     let asked = |context: &CallContext| {
         fixture.api.delegate_task_as(
@@ -825,6 +1031,7 @@ fn only_an_agent_of_a_collaborating_project_delegates_and_only_to_a_running_peer
             runtime_id: COLLAB.to_owned(),
             config: BTreeMap::new(),
             interaction: InteractionMode::Structured,
+            role: Default::default(),
         })
         .unwrap();
     fixture.api.start_agent(stranger.agent_id()).unwrap();
@@ -1073,11 +1280,14 @@ fn an_idle_joined_agent_is_woken_once_for_a_request_and_never_for_a_status() {
 }
 
 #[test]
-fn a_busy_unjoined_or_switched_off_agent_is_not_woken_until_it_can_be() {
+fn a_busy_or_unjoined_agent_is_not_woken_until_it_can_be() {
     let fixture = fixture();
     fixture.runtimes.fake(COLLAB).set_turns(FakeTurns::Hold);
+    // The project's setup fails when it is created: A and Before start without the command.
+    fixture.collaboration_assets.fail_install(true);
     let a = started(&fixture, "A");
     let before = started(&fixture, "Before");
+    fixture.collaboration_assets.fail_install(false);
     turn_on(&fixture);
     let b = started(&fixture, "B");
     let post = |to: &Agent| {
@@ -1106,6 +1316,15 @@ fn a_busy_unjoined_or_switched_off_agent_is_not_woken_until_it_can_be() {
     wait_for(&fixture, &task, |view| {
         view.task.status() == TaskState::Running
     });
+    // `Running` is recorded just before the turn is sent: end it only once it was.
+    let deadline = Instant::now() + PATIENCE;
+    while session_of(&fixture, 2).inputs().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the Task's turn never reached the session"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
     post(&b);
     assert!(
         session_of(&fixture, 2).inputs().len() <= 1,
@@ -1127,15 +1346,19 @@ fn a_busy_unjoined_or_switched_off_agent_is_not_woken_until_it_can_be() {
 }
 
 #[test]
-fn switching_a_project_off_stops_the_wakes() {
+fn turning_it_off_is_refused_so_the_wakes_go_on() {
     let fixture = fixture();
     turn_on(&fixture);
     let a = started(&fixture, "A");
     let b = started(&fixture, "B");
-    fixture
-        .api
-        .set_collaboration_as(&user(), fixture.project().project_id(), false)
-        .unwrap();
+    assert_eq!(
+        refused(
+            fixture
+                .api
+                .set_collaboration_as(&user(), fixture.project().project_id(), false)
+        ),
+        "collaboration.always_on"
+    );
 
     fixture
         .api
@@ -1146,7 +1369,10 @@ fn switching_a_project_off_stops_the_wakes() {
         .unwrap();
     settle(&fixture);
 
-    assert!(session_of(&fixture, 1).inputs().is_empty());
+    assert!(
+        !session_of(&fixture, 1).inputs().is_empty(),
+        "B is woken, as always"
+    );
 }
 
 #[test]
@@ -1287,7 +1513,8 @@ fn an_agent_that_did_not_join_waits_for_a_person_even_for_a_cortex_command() {
             router: None,
         },
     );
-    // The switch is off: this session starts without the command or the skill.
+    // The project's setup failed: this session starts without the command or the skill.
+    fixture.collaboration_assets.fail_install(true);
     started(&fixture, "A");
     let session = session_of(&fixture, 0);
 

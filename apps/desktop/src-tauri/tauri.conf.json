@@ -17,7 +17,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost https://eooxtbkemotkrgvalman.supabase.co"
+      "csp": "default-src 'self'; img-src 'self' https://api.iconify.design data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost https://eooxtbkemotkrgvalman.supabase.co"
     }
   },
   "bundle": {
@@ -27,10 +27,12 @@
     "category": "DeveloperTool",
     "shortDescription": "Desktop control surface for AI coding-agent CLIs",
     "icon": ["icons/icon.ico"],
+    "resources": { "../../../third_party/ccswap/LICENSE": "licenses/ccswap-LICENSE.txt" },
     "windows": {
       "nsis": {
         "installMode": "currentUser",
-        "installerIcon": "icons/icon.ico"
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "installer-hooks.nsh"
       }
     }
   }

@@ -2,53 +2,56 @@
 
 - RUNTIME_CONTRACT_VERSION · constant · L128-L128 — pub const RUNTIME_CONTRACT_VERSION: u32 = 2;
 - ORCHESTRATOR_ROLE · constant · L132-L132 — pub const ORCHESTRATOR_ROLE: &str = "orchestrator_role";
-- ORCHESTRATOR_CHARTER · constant · L139-L155 — pub const ORCHESTRATOR_CHARTER: &str = "\
-- RuntimeIdentity · struct · L159-L168 — pub struct RuntimeIdentity
-- ProcessStrategy · enum · L172-L178 — pub enum ProcessStrategy
-- as_str · function · L181-L186 — pub fn as_str(self) -> &'static str
-- RuntimeCapabilities · struct · L194-L236 — pub struct RuntimeCapabilities
-- declared · function · L240-L258 — pub fn declared(&self) -> Vec<&'static str>
-- ModelSupport · struct · L265-L272 — pub struct ModelSupport
-- ModelOptions · enum · L277-L285 — pub enum ModelOptions
-- ModelListing · struct · L291-L294 — pub struct ModelListing
-- HealthReport · struct · L298-L303 — pub struct HealthReport
-- AgentRuntime · interface · L307-L349 — pub trait AgentRuntime: Send + Sync
-- runtime_id · function · L308-L308 — fn runtime_id(&self) -> &RuntimeId;
-- contract_version · function · L312-L312 — fn contract_version(&self) -> u32;
-- identity · function · L315-L315 — fn identity(&self) -> RuntimeIdentity;
-- capabilities · function · L319-L321 — fn capabilities(&self) -> RuntimeCapabilities
-- models · function · L324-L326 — fn models(&self) -> ModelSupport
-- health · function · L331-L331 — fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>;
-- setup · function · L335-L337 — fn setup(&self) -> Option<RuntimeSetup>
-- start · function · L343-L348 — fn start(
-- RuntimeStartRequest · struct · L353-L374 — pub struct RuntimeStartRequest
-- RuntimeSession · interface · L378-L473 — pub trait RuntimeSession: Send + Sync
-- process_id · function · L382-L382 — fn process_id(&self) -> Option<ProcessId>;
-- wait_ready · function · L386-L390 — fn wait_ready(
-- send · function · L396-L396 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>;
-- send_in · function · L402-L413 — fn send_in(
-- interrupt · function · L418-L424 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
-- set_model · function · L429-L439 — fn set_model(
-- answer_permission · function · L443-L454 — fn answer_permission(
-- terminal · function · L457-L459 — fn terminal(&self) -> Option<&dyn RuntimeTerminal>
-- stop · function · L464-L464 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>;
-- abort · function · L470-L472 — fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
-- ABORT_GRACE · constant · L477-L477 — pub const ABORT_GRACE: Duration = Duration::from_millis(300);
-- RuntimeTerminal · interface · L482-L491 — pub trait RuntimeTerminal: Send + Sync
-- write · function · L485-L485 — fn write(&self, bytes: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>;
-- resize · function · L489-L490 — fn resize(&self, size: TerminalSize, correlation_id: &CorrelationId)
-- unsupported_in_terminal_mode · function · L494-L502 — pub fn unsupported_in_terminal_mode(correlation_id: &CorrelationId) -> CortexError
-- capability_missing · function · L505-L519 — pub fn capability_missing(
-- turn_in_progress · function · L522-L530 — pub fn turn_in_progress(correlation_id: &CorrelationId) -> CortexError
-- TurnOutcome · enum · L534-L543 — pub enum TurnOutcome
-- TurnFailure · struct · L547-L551 — pub struct TurnFailure
-- TurnFailureKind · enum · L554-L561 — pub enum TurnFailureKind
-- as_str · function · L564-L570 — pub fn as_str(self) -> &'static str
-- RuntimeEvent · enum · L575-L604 — pub enum RuntimeEvent
-- TerminalPrompt · enum · L609-L612 — pub enum TerminalPrompt
-- as_str · function · L615-L619 — pub fn as_str(self) -> &'static str
-- RuntimeEventSink · interface · L624-L626 — pub trait RuntimeEventSink: Send + Sync
-- on_event · function · L625-L625 — fn on_event(&self, event: RuntimeEvent);
-- tests · module · L629-L678 — mod tests
-- nothing_is_declared_by_default · function · L633-L639 — fn nothing_is_declared_by_default()
-- declared_names_follow_the_flags · function · L642-L677 — fn declared_names_follow_the_flags()
+- YOLO_ENV · constant · L138-L138 — pub const YOLO_ENV: &str = "CORTEX_YOLO";
+- yolo_requested · function · L141-L143 — pub fn yolo_requested(environment: &[EnvVar]) -> bool
+- ORCHESTRATOR_CHARTER · constant · L150-L178 — pub const ORCHESTRATOR_CHARTER: &str = "\
+- RuntimeIdentity · struct · L182-L191 — pub struct RuntimeIdentity
+- ProcessStrategy · enum · L195-L201 — pub enum ProcessStrategy
+- as_str · function · L204-L209 — pub fn as_str(self) -> &'static str
+- RuntimeCapabilities · struct · L217-L264 — pub struct RuntimeCapabilities
+- declared · function · L268-L287 — pub fn declared(&self) -> Vec<&'static str>
+- ModelSupport · struct · L294-L301 — pub struct ModelSupport
+- ModelOptions · enum · L306-L314 — pub enum ModelOptions
+- ModelListing · struct · L320-L323 — pub struct ModelListing
+- HealthReport · struct · L327-L332 — pub struct HealthReport
+- AgentRuntime · interface · L336-L378 — pub trait AgentRuntime: Send + Sync
+- runtime_id · function · L337-L337 — fn runtime_id(&self) -> &RuntimeId;
+- contract_version · function · L341-L341 — fn contract_version(&self) -> u32;
+- identity · function · L344-L344 — fn identity(&self) -> RuntimeIdentity;
+- capabilities · function · L348-L350 — fn capabilities(&self) -> RuntimeCapabilities
+- models · function · L353-L355 — fn models(&self) -> ModelSupport
+- health · function · L360-L360 — fn health(&self, correlation_id: &CorrelationId) -> Result<HealthReport, CortexError>;
+- setup · function · L364-L366 — fn setup(&self) -> Option<RuntimeSetup>
+- start · function · L372-L377 — fn start(
+- RuntimeStartRequest · struct · L382-L403 — pub struct RuntimeStartRequest
+- RuntimeSession · interface · L407-L502 — pub trait RuntimeSession: Send + Sync
+- process_id · function · L411-L411 — fn process_id(&self) -> Option<ProcessId>;
+- wait_ready · function · L415-L419 — fn wait_ready(
+- send · function · L425-L425 — fn send(&self, input: &str, correlation_id: &CorrelationId) -> Result<(), CortexError>;
+- send_in · function · L431-L442 — fn send_in(
+- interrupt · function · L447-L453 — fn interrupt(&self, correlation_id: &CorrelationId) -> Result<(), CortexError>
+- set_model · function · L458-L468 — fn set_model(
+- answer_permission · function · L472-L483 — fn answer_permission(
+- terminal · function · L486-L488 — fn terminal(&self) -> Option<&dyn RuntimeTerminal>
+- stop · function · L493-L493 — fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>;
+- abort · function · L499-L501 — fn abort(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError>
+- ABORT_GRACE · constant · L506-L506 — pub const ABORT_GRACE: Duration = Duration::from_millis(300);
+- RuntimeTerminal · interface · L511-L520 — pub trait RuntimeTerminal: Send + Sync
+- write · function · L514-L514 — fn write(&self, bytes: &[u8], correlation_id: &CorrelationId) -> Result<(), CortexError>;
+- resize · function · L518-L519 — fn resize(&self, size: TerminalSize, correlation_id: &CorrelationId)
+- unsupported_in_terminal_mode · function · L523-L531 — pub fn unsupported_in_terminal_mode(correlation_id: &CorrelationId) -> CortexError
+- capability_missing · function · L534-L548 — pub fn capability_missing(
+- turn_in_progress · function · L551-L559 — pub fn turn_in_progress(correlation_id: &CorrelationId) -> CortexError
+- TurnOutcome · enum · L563-L572 — pub enum TurnOutcome
+- TurnFailure · struct · L576-L580 — pub struct TurnFailure
+- TurnFailureKind · enum · L583-L590 — pub enum TurnFailureKind
+- as_str · function · L593-L599 — pub fn as_str(self) -> &'static str
+- TurnUsage · struct · L605-L613 — pub struct TurnUsage
+- RuntimeEvent · enum · L617-L649 — pub enum RuntimeEvent
+- TerminalPrompt · enum · L654-L657 — pub enum TerminalPrompt
+- as_str · function · L660-L664 — pub fn as_str(self) -> &'static str
+- RuntimeEventSink · interface · L669-L671 — pub trait RuntimeEventSink: Send + Sync
+- on_event · function · L670-L670 — fn on_event(&self, event: RuntimeEvent);
+- tests · module · L674-L728 — mod tests
+- nothing_is_declared_by_default · function · L678-L684 — fn nothing_is_declared_by_default()
+- declared_names_follow_the_flags · function · L687-L727 — fn declared_names_follow_the_flags()

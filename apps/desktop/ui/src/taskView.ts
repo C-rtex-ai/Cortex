@@ -1,4 +1,5 @@
-import type { AgentDto, AttemptDto, ObjectiveDto, RoutingDecisionDto, TaskDto } from "./api/types";
+import type { AgentDto, AttemptDto, ObjectiveDto, ProjectDto, RoutingDecisionDto, TaskDto } from "./api/types";
+import { plainReason } from "./plainError";
 
 /** A Task that can still be cancelled: it has not completed, failed or been cancelled. */
 export function isOpenTask(task: TaskDto): boolean {
@@ -8,6 +9,13 @@ export function isOpenTask(task: TaskDto): boolean {
 /** A `BLOCKED` Task a person may approve: its verification, not something else, holds it (ADR 0020). */
 export function isApprovable(task: TaskDto): boolean {
   return task.status === "BLOCKED" && (task.cause?.code.startsWith("verification.") ?? false);
+}
+
+/** The Tasks, with their Objective, whose verification waits for a person's decision, in the order the Core lists them. */
+export function approvableTasks(objectives: ObjectiveDto[] | null): { objective: ObjectiveDto; task: TaskDto }[] {
+  return (objectives ?? []).flatMap((objective) =>
+    objective.tasks.filter(isApprovable).map((task) => ({ objective, task })),
+  );
 }
 
 /** A Task a person may move to another Agent: it waits (`CREATED`, `READY` or `BLOCKED`) and no attempt runs. */
@@ -79,6 +87,25 @@ export function lastAttempt(task: TaskDto): AttemptDto | null {
 }
 
 /**
+ * The Task an Agent works on and its attempt: the one it hosts now (`current_execution_id`, set while `BUSY`), else the
+ * Task its latest turn reported. `null` when neither is among the Objectives the window has read.
+ */
+export function hostedTask(
+  agent: Pick<AgentDto, "current_execution_id" | "work">,
+  objectives: ObjectiveDto[] | null,
+): { task: TaskDto; attempt: AttemptDto | null } | null {
+  const executionId = agent.current_execution_id ?? agent.work.execution_id;
+  for (const objective of objectives ?? []) {
+    for (const task of objective.tasks) {
+      const attempt = executionId ? task.attempts.find((candidate) => candidate.execution_id === executionId) : undefined;
+      if (attempt) return { task, attempt };
+      if (!executionId && task.task_id === agent.work.task_id) return { task, attempt: lastAttempt(task) };
+    }
+  }
+  return null;
+}
+
+/**
  * The Agent's name when the Core still lists it; an attempt can outlive its Agent. Until the list has been read
  * nothing is known: "—", never "removed agent".
  */
@@ -105,12 +132,23 @@ export function routedAttempts(task: TaskDto): { attempt: AttemptDto; routing: R
 /** What is worth reading about a Task now: why it waits, what it reported, or why it ended without a result. */
 export interface TaskDetail {
   kind: "waiting" | "result" | "cause";
-  /** The full text; the screens shorten it where space is tight. */
+  /** What a person reads: plain English for a wait or a cause, the agent's own text for a result. */
   text: string;
-  /** Stable code of the waiting reason or cause, for the tooltip. */
+  /** Stable code of the waiting reason or cause; for "Show details", never for the line itself. */
   code?: string;
+  /** The Core's own wording behind `text`; for "Show details". */
+  raw?: string;
   /** The result was cut by the Core. */
   truncated?: boolean;
+}
+
+/** A wait or a cause, said in plain English; the code and the Core's sentence ride along for "Show details". */
+function reason(kind: "waiting" | "cause", code: string, message: string): TaskDetail {
+  const fallback =
+    kind === "waiting"
+      ? "This task is waiting. Open Show details for the reason."
+      : "This task did not finish. Open Show details for the reason.";
+  return { kind, text: plainReason(code, message, fallback), code, raw: message };
 }
 
 /**
@@ -119,7 +157,7 @@ export interface TaskDetail {
  */
 export function taskDetail(task: TaskDto): TaskDetail | null {
   if ((task.status === "CREATED" || task.status === "READY") && task.waiting) {
-    return { kind: "waiting", text: task.waiting.message, code: task.waiting.code };
+    return reason("waiting", task.waiting.code, task.waiting.message);
   }
   if (task.status === "RUNNING") {
     const verification = lastAttempt(task)?.verification;
@@ -128,7 +166,7 @@ export function taskDetail(task: TaskDto): TaskDetail | null {
     }
   }
   if (task.status === "BLOCKED" && task.cause) {
-    return { kind: "cause", text: task.cause.message, code: task.cause.code };
+    return reason("cause", task.cause.code, task.cause.message);
   }
   if (task.status === "COMPLETED") {
     return task.result?.text
@@ -137,7 +175,7 @@ export function taskDetail(task: TaskDto): TaskDetail | null {
   }
   if (task.status === "FAILED" || task.status === "CANCELLED") {
     const cause = task.cause ?? lastAttempt(task)?.cause ?? null;
-    if (cause) return { kind: "cause", text: cause.message, code: cause.code };
+    if (cause) return reason("cause", cause.code, cause.message);
   }
   return null;
 }
@@ -147,4 +185,75 @@ export function excerpt(text: string, max = 140): string {
   const line = text.replace(/\s+/g, " ").trim();
   const chars = Array.from(line);
   return chars.length <= max ? line : `${chars.slice(0, max - 1).join("")}…`;
+}
+
+/** The Core's limit for a Task title; the first line of the instruction is cut to it. */
+export const MAX_TITLE_CHARS = 200;
+
+/** Control characters (a tab included), which the Core refuses in a title. */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]+/g;
+
+/**
+ * The title of the Objective and its Task: the first line of the instruction that is not blank, with control
+ * characters turned into spaces. The description keeps the text as typed.
+ */
+export function titleOf(text: string): string {
+  const line = text.split(/\r?\n/).find((candidate) => candidate.trim() !== "") ?? "";
+  return Array.from(line.replace(CONTROL, " ").trim()).slice(0, MAX_TITLE_CHARS).join("").trimEnd();
+}
+
+/** The four groups of the Tasks list, in the order they are shown. */
+export type TaskGroup = "progress" | "review" | "backlog" | "done";
+export const TASK_GROUPS: { id: TaskGroup; label: string }[] = [
+  { id: "progress", label: "In progress" },
+  { id: "review", label: "In review" },
+  { id: "backlog", label: "Backlog" },
+  { id: "done", label: "Done" },
+];
+
+/** Where a Task sits: running, waiting for a person's decision, not started yet, or ended. */
+export function taskGroup(task: TaskDto): TaskGroup {
+  if (task.status === "RUNNING") return "progress";
+  if (task.status === "BLOCKED") return "review";
+  if (task.status === "CREATED" || task.status === "READY") return "backlog";
+  return "done";
+}
+
+/** Where an Objective sits: as its most urgent Task, and done only when every Task ended. */
+export function objectiveGroup(objective: ObjectiveDto): TaskGroup {
+  const groups = new Set(objective.tasks.map(taskGroup));
+  for (const group of ["progress", "review", "backlog"] as const) if (groups.has(group)) return group;
+  return "done";
+}
+
+/** A short key for a project, from its name: `Landing-Machine` → `LM`, `Cortex` → `COR`. */
+export function projectKey(name: string): string {
+  const words = name.split(/[^A-Za-z0-9]+|(?<=[a-z])(?=[A-Z])/).filter(Boolean);
+  const key = words.length > 1 ? words.map((word) => word[0]).join("") : (words[0] ?? "T").slice(0, 3);
+  return key.slice(0, 4).toUpperCase();
+}
+
+/**
+ * `LM-7`: each Objective with several Tasks and each Task gets the next number of its project, by creation. The
+ * numbers are worked out here from what the Core lists; they stay put as long as nothing older is gone.
+ */
+export function taskKeys(objectives: ObjectiveDto[], projects: ProjectDto[]): Map<string, string> {
+  const keys = new Map<string, string>();
+  const byProject = new Map<string, { id: string; at: string }[]>();
+  for (const objective of objectives) {
+    const items = byProject.get(objective.project_id) ?? [];
+    // The parent takes its number just before its first Task, whatever clock stamped it.
+    const first = objective.tasks.reduce((at, task) => (task.created_at < at ? task.created_at : at), objective.created_at);
+    if (objective.tasks.length > 1) items.push({ id: objective.objective_id, at: first });
+    for (const task of objective.tasks) items.push({ id: task.task_id, at: task.created_at });
+    byProject.set(objective.project_id, items);
+  }
+  for (const [projectId, items] of byProject) {
+    const name = projects.find((project) => project.project_id === projectId)?.name ?? "Task";
+    const key = projectKey(name);
+    items
+      .sort((a, b) => a.at.localeCompare(b.at))
+      .forEach((item, index) => keys.set(item.id, `${key}-${index + 1}`));
+  }
+  return keys;
 }

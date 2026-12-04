@@ -9,4 +9,4 @@
 - reassignmentLine · function · L82-L91 — function reassignmentLine(move: ReassignmentDto, agents: AgentDto[]): string
 - side · function · L83-L83 — side = (id: string | null)
 - decisionLine · function · L93-L101 — function decisionLine(decision: DecisionDto): string
-- TaskEvidence · function · L108-L209 — function TaskEvidence({ task, agents }: { task: TaskDto; agents: AgentDto[] })
+- TaskEvidence · function · L108-L210 — function TaskEvidence({ task, agents }: { task: TaskDto; agents: AgentDto[] })

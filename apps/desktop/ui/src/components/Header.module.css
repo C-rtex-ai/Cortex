@@ -1,10 +1,10 @@
 .header {
-  height: 40px;
+  height: 48px;
   flex: none;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 16px;
+  padding: 0 20px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -13,20 +13,57 @@
   padding-right: 0;
 }
 
-.title {
-  margin: 0;
+/* Where the page is: its sidebar group, quieter than the title. */
+.group {
+  flex: none;
+  white-space: nowrap;
   font-size: 13px;
-  font-weight: 600;
+  color: var(--text-secondary);
 }
 
-.count {
-  font-family: var(--font-mono);
-  font-size: 11px;
+.group::after {
+  content: "/";
+  margin-left: 10px;
   color: var(--text-disabled);
 }
 
+.title {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.title:focus {
+  outline: none;
+}
+
+/* A quiet pill beside the title; empty, it takes no room. */
+.count {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--elevated);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.count:empty {
+  display: none;
+}
+
 .actions {
+  flex-shrink: 0;
   margin-left: auto;
   display: flex;
+  align-items: center;
   gap: 8px;
 }

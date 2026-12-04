@@ -43,6 +43,7 @@ export type AgentsAction =
   | { type: "syncFailed"; error: ErrorDto }
   | { type: "syncErrorDismissed" }
   | { type: "projectAdded"; project: ProjectDto }
+  | { type: "projectRemoved"; projectId: string }
   | { type: "agentUpserted"; agent: AgentDto }
   | { type: "agentRemoved"; agentId: string }
   | { type: "selected"; agentId: string | null }
@@ -159,6 +160,8 @@ export function agentsReducer(state: AgentsState, action: AgentsAction): AgentsS
       return state.projects.some((project) => project.project_id === action.project.project_id)
         ? state
         : { ...state, projects: [...state.projects, action.project] };
+    case "projectRemoved":
+      return { ...state, projects: state.projects.filter((project) => project.project_id !== action.projectId) };
     case "agentUpserted": {
       const agents = upsertAgent(state.agents, action.agent);
       const work = acceptWork(state.work, action.agent.agent_id, action.agent.work);

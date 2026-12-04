@@ -3,16 +3,20 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
-use cortex_application::{CortexApi, CortexError, Subscription};
+use cortex_application::{
+    AccountView, CortexApi, CortexError, GitHubPage, GitHubService, IdentityService, ProjectId,
+    Provider, Subscription,
+};
 use cortex_bootstrap::{
-    AppPreferences, LaunchAtSignIn, PreferencesStore, RunningCore, WindowStep, WorkspaceHistory,
-    WorkspaceSwitch,
+    AppPreferences, LaunchAtSignIn, OnboardingChange, OnboardingStore, OnboardingView,
+    PreferencesStore, RunningCore, WindowStep, WorkspaceHistory, WorkspaceSwitch,
 };
 use tauri::{AppHandle, Runtime};
 
 use crate::dto::{
-    CoreStatusDto, ErrorDto, McpStatusDto, PreferencesDto, WorkspaceDto, WorkspaceSwitchDto,
-    WorkspacesDto,
+    AccountDto, BranchListDto, ConnectPromptDto, CoreStatusDto, ErrorDto, GitHubDto, McpNoticeDto,
+    McpStatusDto, PreferencesDto, ProjectGitHubDto, RepositoryListDto, UsageDto, WorkspaceDto,
+    WorkspaceSwitchDto, WorkspacesDto,
 };
 use crate::events;
 
@@ -40,10 +44,17 @@ struct Shared {
     /// live in `unsaved` until the app closes.
     preferences: Option<PreferencesStore>,
     unsaved: Mutex<AppPreferences>,
+    /// The progress of the getting-started guide, beside `history` (WIT-28); without a data directory it lives in
+    /// memory until the app closes, and says so (`remembered`).
+    onboarding: OnboardingStore,
     /// The beta access token (the activation code), beside `history`: without a store it is not kept.
     beta_access: Option<cortex_bootstrap::BetaAccessStore>,
     /// The entry Windows starts at sign-in; tests give one of their own.
     startup: LaunchAtSignIn,
+    /// The person's account (WIT-32): outside the Core, so it survives workspace switches.
+    identity: Arc<IdentityService>,
+    /// The person's GitHub connection (session 06): a separate authorization from the account.
+    github: Arc<GitHubService>,
 }
 
 impl CoreState {
@@ -61,10 +72,13 @@ impl CoreState {
         Self::new(Ok(core), history, startup)
     }
 
-    pub fn unavailable(startup_error: &CortexError) -> Self {
+    /// The stores beside `history` (preferences, the beta activation, the
+    /// account) do not depend on the Core: a start that failed keeps them, so
+    /// a reset of the configuration finds them (QA B-05).
+    pub fn unavailable(startup_error: &CortexError, history: Option<WorkspaceHistory>) -> Self {
         Self::new(
             Err(ErrorDto::from(startup_error)),
-            None,
+            history,
             LaunchAtSignIn::for_user(),
         )
     }
@@ -81,8 +95,14 @@ impl CoreState {
                 closed: Mutex::new(false),
                 preferences: history.as_ref().map(cortex_bootstrap::preferences_beside),
                 beta_access: history.as_ref().map(cortex_bootstrap::beta_access_beside),
+                onboarding: history
+                    .as_ref()
+                    .map(cortex_bootstrap::onboarding_beside)
+                    .unwrap_or_else(OnboardingStore::volatile),
                 unsaved: Mutex::new(AppPreferences::default()),
                 startup,
+                identity: Arc::new(cortex_bootstrap::identity_beside(history.as_ref())),
+                github: Arc::new(cortex_bootstrap::github_beside(history.as_ref())),
                 history,
             }),
         }
@@ -94,6 +114,11 @@ impl CoreState {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The data directory of the Core that runs now (WIT-48: its voice clips).
+    pub fn data_dir(&self) -> Result<std::path::PathBuf, ErrorDto> {
+        Ok(self.current()?.data_dir().to_path_buf())
     }
 
     /// Whether a Core runs (or ran, once shut down): `false` when it did not
@@ -122,6 +147,11 @@ impl CoreState {
                         endpoint: endpoint.to_owned(),
                         public_url: core.mcp_public_url().map(str::to_owned),
                     }),
+                    mcp_notice: core.mcp_notice().map(|notice| McpNoticeDto {
+                        code: notice.code,
+                        message: notice.message.clone(),
+                        remediation: notice.remediation.clone(),
+                    }),
                 }
             }
             Err(startup_error) => CoreStatusDto {
@@ -131,6 +161,7 @@ impl CoreState {
                 data_dir: None,
                 data_dir_display: None,
                 mcp: None,
+                mcp_notice: None,
             },
         }
     }
@@ -149,6 +180,163 @@ impl CoreState {
         })
         .await
         .map_err(|error| ErrorDto::task_failed(&error))?
+    }
+
+    /// Runs one account call on a blocking thread: signing in waits for the browser for up to five minutes.
+    async fn account<F>(&self, call: F) -> Result<AccountDto, ErrorDto>
+    where
+        F: FnOnce(&IdentityService) -> Result<AccountView, CortexError> + Send + 'static,
+    {
+        let identity = Arc::clone(&self.shared.identity);
+        tauri::async_runtime::spawn_blocking(move || {
+            call(&identity)
+                .map(|view| AccountDto::from(&view))
+                .map_err(|error| ErrorDto::from(&error))
+        })
+        .await
+        .map_err(|error| ErrorDto::task_failed(&error))?
+    }
+
+    /// The account, renewing its session when due.
+    pub async fn account_status(&self) -> Result<AccountDto, ErrorDto> {
+        self.account(IdentityService::status).await
+    }
+
+    /// The signed-in person's picture as a `data:` URI, or `None`; fetched on a blocking thread.
+    pub async fn account_avatar(&self) -> Result<Option<String>, ErrorDto> {
+        let identity = Arc::clone(&self.shared.identity);
+        tauri::async_runtime::spawn_blocking(move || {
+            identity.avatar().map_err(|error| ErrorDto::from(&error))
+        })
+        .await
+        .map_err(|error| ErrorDto::task_failed(&error))?
+    }
+
+    /// Signs in with `provider` in the browser; returns once the person finishes, cancels or the time runs out.
+    pub async fn sign_in(&self, provider: Provider) -> Result<AccountDto, ErrorDto> {
+        self.account(move |identity| identity.sign_in(provider))
+            .await
+    }
+
+    /// Cancels the sign-in or link in progress; `false` when there was none.
+    pub fn cancel_sign_in(&self) -> bool {
+        self.shared.identity.cancel()
+    }
+
+    /// Adds `provider` as another sign-in method of the account, in the browser.
+    pub async fn link_identity(&self, provider: Provider) -> Result<AccountDto, ErrorDto> {
+        self.account(move |identity| identity.link(provider)).await
+    }
+
+    /// Removes the sign-in method `identity_id`; the last one stays.
+    pub async fn unlink_identity(&self, identity_id: String) -> Result<AccountDto, ErrorDto> {
+        self.account(move |identity| identity.unlink(&identity_id))
+            .await
+    }
+
+    /// Signs out; the projects and Agents are not touched.
+    pub async fn sign_out(&self) -> Result<AccountDto, ErrorDto> {
+        self.account(IdentityService::sign_out).await
+    }
+
+    // ------------------------------------------------------------ github --
+    // The GitHub connection (session 06, ADR 0041) is outside the Core like the account, and a separate
+    // authorization from it. Every call runs on a blocking thread: connecting waits for the person for minutes and
+    // each remote call has its own time limit.
+
+    async fn github_call<T, F>(&self, call: F) -> Result<T, ErrorDto>
+    where
+        T: Send + 'static,
+        F: FnOnce(&GitHubService) -> Result<T, CortexError> + Send + 'static,
+    {
+        let github = Arc::clone(&self.shared.github);
+        tauri::async_runtime::spawn_blocking(move || {
+            call(&github).map_err(|error| ErrorDto::from(&error))
+        })
+        .await
+        .map_err(|error| ErrorDto::task_failed(&error))?
+    }
+
+    pub async fn github_status(&self) -> Result<GitHubDto, ErrorDto> {
+        self.github_call(|github| github.status().map(|view| GitHubDto::from(&view)))
+            .await
+    }
+
+    /// Asks GitHub for a code and opens its page; nothing is kept until the person finishes.
+    pub async fn github_begin_connect(&self) -> Result<ConnectPromptDto, ErrorDto> {
+        self.github_call(|github| {
+            github
+                .begin_connect()
+                .map(|prompt| ConnectPromptDto::from(&prompt))
+        })
+        .await
+    }
+
+    /// Waits for the person to enter the code at GitHub.
+    pub async fn github_finish_connect(&self) -> Result<GitHubDto, ErrorDto> {
+        self.github_call(|github| github.finish_connect().map(|view| GitHubDto::from(&view)))
+            .await
+    }
+
+    /// Cancels the connection waiting for the person; `false` when there was none.
+    pub fn github_cancel(&self) -> bool {
+        self.shared.github.cancel()
+    }
+
+    /// Opens a named GitHub page in the browser.
+    pub async fn github_open_page(&self, page: GitHubPage) -> Result<(), ErrorDto> {
+        self.github_call(move |github| github.open_page(page)).await
+    }
+
+    pub async fn github_disconnect(&self) -> Result<GitHubDto, ErrorDto> {
+        self.github_call(|github| github.disconnect().map(|view| GitHubDto::from(&view)))
+            .await
+    }
+
+    pub async fn github_repositories(&self) -> Result<RepositoryListDto, ErrorDto> {
+        self.github_call(|github| {
+            github
+                .repositories()
+                .map(|list| RepositoryListDto::from(&list))
+        })
+        .await
+    }
+
+    pub async fn github_branches(&self, full_name: String) -> Result<BranchListDto, ErrorDto> {
+        self.github_call(move |github| {
+            github
+                .branches(&full_name)
+                .map(|list| BranchListDto::from(&list))
+        })
+        .await
+    }
+
+    /// A project's link and what Git and GitHub each say about it.
+    pub async fn project_github(
+        &self,
+        project_id: ProjectId,
+    ) -> Result<ProjectGitHubDto, ErrorDto> {
+        let core = self.current()?;
+        self.github_call(move |github| {
+            github
+                .project_status(core.api(), &project_id)
+                .map(|status| ProjectGitHubDto::from(&status))
+        })
+        .await
+    }
+
+    /// What each CLI reports about its plan limits (ADR 0042), from the
+    /// monitor's cache; `refresh` reads the CLIs again now. Never waits for a
+    /// CLI, and is no use case of the Core: it answers in any phase.
+    pub fn usage(&self, refresh: bool) -> Result<UsageDto, ErrorDto> {
+        let core = self.current()?;
+        let monitor = core.usage();
+        let snapshot = if refresh {
+            monitor.refresh()
+        } else {
+            monitor.snapshot()
+        };
+        Ok(UsageDto::from(&snapshot))
     }
 
     /// The workspaces a switch can go back to (ADR 0017).
@@ -185,12 +373,42 @@ impl CoreState {
         Ok(self.preferences_dto(saved))
     }
 
+    /// The progress of the getting-started guide (WIT-28). A record that cannot be read is an error the window shows.
+    pub fn onboarding(&self) -> Result<OnboardingView, ErrorDto> {
+        self.shared
+            .onboarding
+            .load()
+            .map_err(|error| ErrorDto::from(&error))
+    }
+
+    /// Applies one step of the guide and keeps it; nothing changes when the write fails.
+    pub fn update_onboarding(&self, change: &OnboardingChange) -> Result<OnboardingView, ErrorDto> {
+        self.shared
+            .onboarding
+            .update(change)
+            .map_err(|error| ErrorDto::from(&error))
+    }
+
     /// The beta access token of this install, or `None` before its activation (the activation code of the beta page).
     pub fn beta_access_token(&self) -> Result<Option<String>, ErrorDto> {
         match &self.shared.beta_access {
             Some(store) => store.load().map_err(|error| ErrorDto::from(&error)),
             None => Ok(None),
         }
+    }
+
+    /// Keeps the activation code once `verify` (the beta service) accepted it: the host checks it itself, so the
+    /// activation screen is not the only gate (QA S-01). Without a data directory there is nowhere to keep it, and
+    /// the service is not asked.
+    pub fn activate_beta(
+        &self,
+        token: &str,
+        verify: impl FnOnce(&str) -> Result<(), CortexError>,
+    ) -> Result<(), ErrorDto> {
+        if self.shared.beta_access.is_some() {
+            verify(token).map_err(|error| ErrorDto::from(&error))?;
+        }
+        self.store_beta_access_token(token)
     }
 
     /// Keeps the activation code, sealed. Without a data directory there is nowhere to keep it.
@@ -379,7 +597,15 @@ impl CoreState {
             return Err(ErrorDto::closing());
         }
         match self.current() {
-            Err(error) if error.code == "config.invalid" => {}
+            Err(error) if error.code == "config.invalid" => {
+                cortex_bootstrap::set_aside_config(&options)
+                    .map_err(|error| ErrorDto::from(&error))?;
+            }
+            // A damaged record moves aside the same way (QA B-06).
+            Err(error) if error.code == "storage.corrupt_record" => {
+                cortex_bootstrap::set_aside_corrupt_records(&options)
+                    .map_err(|error| ErrorDto::from(&error))?;
+            }
             _ => {
                 return Err(ErrorDto::system(
                     "config.reset_refused",
@@ -388,8 +614,12 @@ impl CoreState {
                 ));
             }
         }
-        cortex_bootstrap::set_aside_config(&options).map_err(|error| ErrorDto::from(&error))?;
-        let core = cortex_bootstrap::start(options)
+        // A test never touches the home folder of the machine (QA B-01).
+        #[cfg(not(test))]
+        let start = cortex_bootstrap::start;
+        #[cfg(test)]
+        let start = cortex_bootstrap::start_isolated;
+        let core = start(options)
             .map(Arc::new)
             .map_err(|error| ErrorDto::from(&error));
         *self

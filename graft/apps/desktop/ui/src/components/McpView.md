@@ -1,20 +1,20 @@
 # apps/desktop/ui/src/components/McpView.tsx
 
-- useNow · function · L11-L20 — function useNow(active: boolean): number
-- timeLeft · function · L22-L28 — function timeLeft(expiresAt: string, now: number): string
-- timeAgo · function · L31-L36 — function timeAgo(requestedAt: string, now: number): string | null
-- formatAuthorized · function · L39-L42 — function formatAuthorized(value: string): string
-- Server · function · L44-L71 — function Server({ mcp }: { mcp: McpStatusDto | null })
-- LocalToken · function · L78-L177 — function LocalToken()
-- run · function · L101-L113 — run = async (action: () => Promise<{ enabled: boolean }>)
-- copy · function · L115-L123 — copy = async ()
-- RequestRowProps · interface · L179-L185 — interface RequestRowProps
-- RequestRow · function · L192-L302 — function RequestRow({ request, now, deciding, onDecide }: RequestRowProps)
-- cancel · function · L210-L214 — cancel = ()
-- confirm · function · L216-L221 — confirm = async (event: FormEvent)
-- onKeyDown · function · L223-L225 — onKeyDown = (event: KeyboardEvent)
-- ClientRowProps · interface · L304-L311 — interface ClientRowProps
-- ClientRow · function · L313-L348 — function ClientRow({ client, confirming, revoking, onAsk, onCancel, onConfirm }: ClientRowProps)
-- McpView · function · L351-L500 — function McpView({ mcp }: { mcp: McpStatusDto | null })
-- onDecide · function · L371-L392 — onDecide = async ( request: PendingAuthorizationDto, approve: boolean, userCode?: string, ): Promise<"mismatch" | undefined>
-- onRevoke · function · L394-L405 — onRevoke = async (client: ConnectedClientDto)
+- useNow · function · L12-L21 — function useNow(active: boolean): number
+- timeLeft · function · L23-L29 — function timeLeft(expiresAt: string, now: number): string
+- timeAgo · function · L32-L37 — function timeAgo(requestedAt: string, now: number): string | null
+- formatAuthorized · function · L40-L43 — function formatAuthorized(value: string): string
+- Server · function · L45-L82 — function Server({ mcp }: { mcp: McpStatusDto | null })
+- LocalToken · function · L92-L192 — function LocalToken()
+- run · function · L115-L127 — run = async (action: () => Promise<{ enabled: boolean }>)
+- copy · function · L129-L137 — copy = async ()
+- RequestRowProps · interface · L194-L200 — interface RequestRowProps
+- RequestRow · function · L207-L317 — function RequestRow({ request, now, deciding, onDecide }: RequestRowProps)
+- cancel · function · L225-L229 — cancel = ()
+- confirm · function · L231-L236 — confirm = async (event: FormEvent)
+- onKeyDown · function · L238-L240 — onKeyDown = (event: KeyboardEvent)
+- ClientRowProps · interface · L319-L326 — interface ClientRowProps
+- ClientRow · function · L328-L363 — function ClientRow({ client, confirming, revoking, onAsk, onCancel, onConfirm }: ClientRowProps)
+- McpView · function · L366-L515 — function McpView({ mcp }: { mcp: McpStatusDto | null })
+- onDecide · function · L386-L407 — onDecide = async ( request: PendingAuthorizationDto, approve: boolean, userCode?: string, ): Promise<"mismatch" | undefined>
+- onRevoke · function · L409-L420 — onRevoke = async (client: ConnectedClientDto)

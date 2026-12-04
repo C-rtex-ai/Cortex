@@ -1,68 +1,78 @@
 # crates/cortex-application/src/lib.rs
 
-- agent · module · L49-L49 — mod agent;
-- approvals · module · L50-L50 — mod approvals;
-- behaviors · module · L51-L51 — mod behaviors;
-- context · module · L52-L52 — mod context;
-- credentials · module · L53-L53 — mod credentials;
-- events · module · L54-L54 — mod events;
-- fixture · module · L56-L56 — mod fixture;
-- flow · module · L57-L57 — mod flow;
-- hooks · module · L58-L58 — mod hooks;
-- idle · module · L59-L59 — mod idle;
-- messages · module · L60-L60 — mod messages;
-- model_routing · module · L61-L61 — mod model_routing;
-- oauth · module · L62-L62 — mod oauth;
-- orchestration · module · L63-L63 — mod orchestration;
-- project · module · L64-L64 — mod project;
-- proposals · module · L65-L65 — mod proposals;
-- recovery · module · L66-L66 — mod recovery;
-- runtime · module · L67-L67 — mod runtime;
-- runtimes · module · L68-L68 — mod runtimes;
-- settings · module · L69-L69 — mod settings;
-- setup · module · L70-L70 — mod setup;
-- skills · module · L71-L71 — mod skills;
-- supervisor · module · L72-L72 — mod supervisor;
-- terminal · module · L73-L73 — mod terminal;
-- threads · module · L74-L74 — mod threads;
-- verification · module · L75-L75 — mod verification;
-- LIFECYCLE_MODULE · constant · L162-L162 — const LIFECYCLE_MODULE: &str = "application.lifecycle";
-- API_MODULE · constant · L163-L163 — const API_MODULE: &str = "application.api";
-- CORE_SOURCE · constant · L165-L165 — const CORE_SOURCE: &str = "Core";
-- SETUP_SHUTDOWN_GRACE · constant · L167-L167 — const SETUP_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
-- Access · enum · L171-L174 — enum Access
-- ApiDependencies · struct · L177-L244 — pub struct ApiDependencies
-- CortexApi · struct · L248-L328 — pub struct CortexApi
-- new · function · L334-L336 — pub fn new(deps: ApiDependencies) -> Arc<Self>
-- build · function · L338-L500 — fn build(deps: ApiDependencies, me: &Weak<Self>) -> Self
-- phase · function · L502-L504 — pub fn phase(&self) -> CorePhase
-- advance_lifecycle · function · L520-L592 — pub fn advance_lifecycle(
-- subscribe_events · function · L601-L603 — pub fn subscribe_events(&self, subscriber: Arc<dyn EventSubscriber>) -> Subscription
-- run_use_case · function · L611-L620 — fn run_use_case<T>(
-- run_use_case_as · function · L627-L652 — fn run_use_case_as<T>(
-- admit · function · L656-L671 — fn admit<T>(
-- authorize · function · L676-L703 — fn authorize(
-- enter · function · L708-L718 — fn enter(
-- publish · function · L720-L735 — fn publish(
-- redactor · function · L739-L751 — fn redactor(&self) -> Redactor
-- log_failure · function · L755-L764 — fn log_failure(
-- admission · function · L766-L770 — fn admission(&self) -> MutexGuard<'_, Admission>
-- report_policies · function · L776-L865 — fn report_policies(
-- failure_record · function · L868-L903 — fn failure_record(
-- Admission · struct · L906-L909 — struct Admission
-- InFlight · struct · L912-L912 — struct InFlight<'a>(&'a CortexApi);
-- drop · function · L915-L921 — fn drop(&mut self)
-- not_ready · function · L924-L935 — fn not_ready(phase: CorePhase, correlation_id: &CorrelationId) -> CortexError
-- permission_denied · function · L937-L978 — fn permission_denied(
-- phase_event · function · L980-L987 — fn phase_event(phase: CorePhase) -> &'static str
-- tests · module · L990-L1311 — mod tests
-- FixedId · struct · L1004-L1004 — struct FixedId(&'static str);
-- new_id · function · L1007-L1009 — fn new_id(&self) -> String
-- walks_the_lifecycle_and_logs_each_transition_with_its_correlation_id · function · L1013-L1046 — fn walks_the_lifecycle_and_logs_each_transition_with_its_correlation_id()
-- announces_ready_and_the_start_of_the_shutdown_on_the_event_bus · function · L1051-L1092 — fn announces_ready_and_the_start_of_the_shutdown_on_the_event_bus()
-- rejects_an_invalid_transition_without_changing_the_phase · function · L1095-L1107 — fn rejects_an_invalid_transition_without_changing_the_phase()
-- logs_a_user_failure_once_at_warn_with_operation_code_and_correlation_id · function · L1110-L1133 — fn logs_a_user_failure_once_at_warn_with_operation_code_and_correlation_id()
-- logs_a_failure_the_user_cannot_fix_at_error_with_its_cause · function · L1138-L1160 — fn logs_a_failure_the_user_cannot_fix_at_error_with_its_cause()
-- seeded_fixture_in · function · L1164-L1200 — fn seeded_fixture_in(phase: CorePhase) -> (Fixture, Project, Agent)
-- commands_are_refused_unless_the_core_is_ready_and_reads_keep_working · function · L1203-L1279 — fn commands_are_refused_unless_the_core_is_ready_and_reads_keep_working()
-- a_stopped_core_refuses_reads_too_without_logging · function · L1283-L1310 — fn a_stopped_core_refuses_reads_too_without_logging()
+- agent · module · L55-L55 — mod agent;
+- approvals · module · L56-L56 — mod approvals;
+- behaviors · module · L57-L57 — mod behaviors;
+- collaboration · module · L58-L58 — mod collaboration;
+- context · module · L59-L59 — mod context;
+- credentials · module · L60-L60 — mod credentials;
+- events · module · L61-L61 — mod events;
+- feed · module · L62-L62 — mod feed;
+- fixture · module · L64-L64 — mod fixture;
+- flow · module · L65-L65 — mod flow;
+- github · module · L66-L66 — mod github;
+- group · module · L67-L67 — mod group;
+- references · module · L68-L68 — mod references;
+- hooks · module · L69-L69 — mod hooks;
+- identity · module · L70-L70 — mod identity;
+- idle · module · L71-L71 — mod idle;
+- messages · module · L72-L72 — mod messages;
+- model_routing · module · L73-L73 — mod model_routing;
+- oauth · module · L74-L74 — mod oauth;
+- orchestration · module · L75-L75 — mod orchestration;
+- project · module · L76-L76 — mod project;
+- project_context · module · L77-L77 — mod project_context;
+- proposals · module · L78-L78 — mod proposals;
+- recovery · module · L79-L79 — mod recovery;
+- repository_view · module · L80-L80 — mod repository_view;
+- runtime · module · L81-L81 — mod runtime;
+- runtimes · module · L82-L82 — mod runtimes;
+- settings · module · L83-L83 — mod settings;
+- setup · module · L84-L84 — mod setup;
+- skills · module · L85-L85 — mod skills;
+- snapshots · module · L86-L86 — mod snapshots;
+- supervisor · module · L87-L87 — mod supervisor;
+- terminal · module · L88-L88 — mod terminal;
+- threads · module · L89-L89 — mod threads;
+- usage · module · L90-L90 — mod usage;
+- verification · module · L91-L91 — mod verification;
+- LIFECYCLE_MODULE · constant · L220-L220 — const LIFECYCLE_MODULE: &str = "application.lifecycle";
+- API_MODULE · constant · L221-L221 — const API_MODULE: &str = "application.api";
+- CORE_SOURCE · constant · L223-L223 — const CORE_SOURCE: &str = "Core";
+- SETUP_SHUTDOWN_GRACE · constant · L225-L225 — const SETUP_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+- Access · enum · L229-L232 — enum Access
+- ApiDependencies · struct · L235-L320 — pub struct ApiDependencies
+- CortexApi · struct · L324-L423 — pub struct CortexApi
+- new · function · L429-L431 — pub fn new(deps: ApiDependencies) -> Arc<Self>
+- build · function · L433-L615 — fn build(deps: ApiDependencies, me: &Weak<Self>) -> Self
+- phase · function · L617-L619 — pub fn phase(&self) -> CorePhase
+- advance_lifecycle · function · L635-L710 — pub fn advance_lifecycle(
+- subscribe_events · function · L719-L721 — pub fn subscribe_events(&self, subscriber: Arc<dyn EventSubscriber>) -> Subscription
+- run_use_case · function · L729-L738 — fn run_use_case<T>(
+- run_use_case_as · function · L745-L770 — fn run_use_case_as<T>(
+- admit · function · L774-L789 — fn admit<T>(
+- authorize · function · L794-L821 — fn authorize(
+- enter · function · L826-L836 — fn enter(
+- publish · function · L838-L853 — fn publish(
+- redactor · function · L857-L869 — fn redactor(&self) -> Redactor
+- log_failure · function · L873-L882 — fn log_failure(
+- admission · function · L884-L888 — fn admission(&self) -> MutexGuard<'_, Admission>
+- report_policies · function · L894-L983 — fn report_policies(
+- failure_record · function · L986-L1021 — fn failure_record(
+- Admission · struct · L1024-L1027 — struct Admission
+- InFlight · struct · L1030-L1030 — struct InFlight<'a>(&'a CortexApi);
+- drop · function · L1033-L1039 — fn drop(&mut self)
+- not_ready · function · L1042-L1053 — fn not_ready(phase: CorePhase, correlation_id: &CorrelationId) -> CortexError
+- permission_denied · function · L1055-L1096 — fn permission_denied(
+- phase_event · function · L1098-L1105 — fn phase_event(phase: CorePhase) -> &'static str
+- tests · module · L1108-L1429 — mod tests
+- FixedId · struct · L1122-L1122 — struct FixedId(&'static str);
+- new_id · function · L1125-L1127 — fn new_id(&self) -> String
+- walks_the_lifecycle_and_logs_each_transition_with_its_correlation_id · function · L1131-L1164 — fn walks_the_lifecycle_and_logs_each_transition_with_its_correlation_id()
+- announces_ready_and_the_start_of_the_shutdown_on_the_event_bus · function · L1169-L1210 — fn announces_ready_and_the_start_of_the_shutdown_on_the_event_bus()
+- rejects_an_invalid_transition_without_changing_the_phase · function · L1213-L1225 — fn rejects_an_invalid_transition_without_changing_the_phase()
+- logs_a_user_failure_once_at_warn_with_operation_code_and_correlation_id · function · L1228-L1251 — fn logs_a_user_failure_once_at_warn_with_operation_code_and_correlation_id()
+- logs_a_failure_the_user_cannot_fix_at_error_with_its_cause · function · L1256-L1278 — fn logs_a_failure_the_user_cannot_fix_at_error_with_its_cause()
+- seeded_fixture_in · function · L1282-L1318 — fn seeded_fixture_in(phase: CorePhase) -> (Fixture, Project, Agent)
+- commands_are_refused_unless_the_core_is_ready_and_reads_keep_working · function · L1321-L1397 — fn commands_are_refused_unless_the_core_is_ready_and_reads_keep_working()
+- a_stopped_core_refuses_reads_too_without_logging · function · L1401-L1428 — fn a_stopped_core_refuses_reads_too_without_logging()

@@ -6,7 +6,7 @@ import { App } from "../App";
 
 import type { RuntimeSetupItemDto } from "../api/types";
 import { FakeCore, errorDto, makeInstallTask, makeSetupItem } from "./fakeCore";
-import { renderApp } from "./renderApp";
+import { renderApp, openPage } from "./renderApp";
 
 /** Polled reads come every second: give them room. */
 const POLLED = { timeout: 4000 };
@@ -23,7 +23,7 @@ const fresh = () =>
 
 async function openRuntimes(core: FakeCore) {
   const rendered = await renderApp(core);
-  await rendered.user.click(screen.getByRole("button", { name: "Runtimes" }));
+  await openPage(rendered.user, "Runtimes");
   await screen.findByRole("heading", { name: "Runtimes" });
   return rendered;
 }
@@ -38,6 +38,13 @@ function renderFresh(core: FakeCore) {
 function rowOf(name: string): HTMLElement {
   const list = screen.getByRole("list", { name: "Agent CLIs" });
   return within(list).getByRole("listitem", { name });
+}
+
+/** Install selected, then yes in the consent dialog. */
+async function installSelected(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "Install selected" }));
+  const dialog = await screen.findByRole("alertdialog");
+  await user.click(within(dialog).getByRole("button", { name: "Install" }));
 }
 
 afterEach(() => {
@@ -56,17 +63,33 @@ describe("Runtimes screen", () => {
 
     await user.click(screen.getByRole("checkbox", { name: "Install Codex" }));
     expect(screen.getByText("2 selected")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Install selected" }));
+    await installSelected(user);
 
     await waitFor(() => expect(core.callsTo("installRuntimes")).toEqual([[["claude-code", "opencode"]]]));
     // Outside the first run nothing is recorded.
     expect(core.callsTo("finishRuntimeSetup")).toEqual([]);
   });
 
+  it("asks before installing, shows what will run, and a no installs nothing", async () => {
+    const core = seed([makeSetupItem({ runtime_id: "claude-code" }), makeSetupItem({ runtime_id: "opencode" })]);
+    const { user } = await openRuntimes(core);
+
+    await user.click(screen.getByRole("button", { name: "Install selected" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Install 2 agent CLIs?" });
+    const runs = within(dialog).getByRole("list", { name: "What will run" });
+    expect(within(runs).getByText("winget install --id Anthropic.ClaudeCode -e")).toBeInTheDocument();
+    expect(within(runs).getByText("npm install -g opencode-ai")).toBeInTheDocument();
+    expect(within(dialog).getByText(/without administrator rights/)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(core.callsTo("installRuntimes")).toEqual([]);
+  });
+
   it("shows live progress, then each result with its reason, and offers a failed one again", async () => {
     const core = seed([makeSetupItem({ runtime_id: "claude-code" }), makeSetupItem({ runtime_id: "opencode" })]);
     const { user } = await openRuntimes(core);
-    await user.click(screen.getByRole("button", { name: "Install selected" }));
+    await installSelected(user);
     await waitFor(() => expect(core.callsTo("installRuntimes")).toHaveLength(1));
 
     core.updateSetupItem("claude-code", {
@@ -104,6 +127,10 @@ describe("Runtimes screen", () => {
 
     const opencode = rowOf("OpenCode");
     expect(within(opencode).getByText("Failed")).toBeInTheDocument();
+    // What to do is in sight; the installer's own line is for a report, behind Show details.
+    expect(within(opencode).getByText(/Install Node\.js LTS from https:\/\/nodejs\.org/)).toBeInTheDocument();
+    expect(within(opencode).queryByText(/Node\.js \(node\.exe\) was not found/)).toBeNull();
+    await user.click(within(opencode).getByRole("button", { name: "Show details" }));
     expect(within(opencode).getByText(/Node\.js \(node\.exe\) was not found/)).toBeInTheDocument();
     expect(within(opencode).getByText("npm install -g opencode-ai")).toBeInTheDocument();
     expect(within(opencode).getByRole("checkbox", { name: "Install OpenCode" })).toBeChecked();
@@ -144,7 +171,7 @@ describe("Runtimes screen", () => {
   it("cancels a running install and shows a refusal from the Core", async () => {
     const core = seed(fresh());
     const { user } = await openRuntimes(core);
-    await user.click(screen.getByRole("button", { name: "Install selected" }));
+    await installSelected(user);
     const cancel = await screen.findByRole("button", { name: "Cancel" });
     await user.click(cancel);
     await waitFor(() => expect(core.callsTo("cancelRuntimeInstall")).toHaveLength(1));
@@ -156,7 +183,7 @@ describe("Runtimes screen", () => {
       errorDto("setup.busy", "An install is already running", { remediation: "Wait for it to finish, or cancel it first." }),
     );
     await waitFor(() => expect(screen.getByRole("button", { name: "Install selected" })).toBeEnabled(), POLLED);
-    await user.click(screen.getByRole("button", { name: "Install selected" }));
+    await installSelected(user);
     expect(await screen.findByText("An install is already running")).toBeInTheDocument();
   });
 
@@ -219,7 +246,7 @@ describe("first run", () => {
     const { user } = renderFresh(core);
     await screen.findByRole("heading", { name: "Set up agent CLIs" });
 
-    await user.click(screen.getByRole("button", { name: "Install selected" }));
+    await installSelected(user);
     await waitFor(() => expect(core.callsTo("finishRuntimeSetup")).toHaveLength(1));
 
     core.endInstall({
@@ -234,6 +261,28 @@ describe("first run", () => {
 
     await user.click(next);
     expect(await screen.findByRole("heading", { name: "Agents" })).toBeInTheDocument();
+  });
+
+  it("shows the collaboration skill for the project as always on, with nothing to agree to", async () => {
+    const core = seed(fresh(), true);
+    renderFresh(core);
+    await screen.findByRole("heading", { name: "Set up agent CLIs" });
+
+    expect(await screen.findByText("Always on")).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Collaboration skill" })).toBeNull();
+    expect(core.callsTo("setCollaboration")).toEqual([]);
+    // The skill needs no click, and it is not finishing the setup of the CLIs either.
+    expect(core.callsTo("finishRuntimeSetup")).toEqual([]);
+  });
+
+  it("without a project yet, says where the collaboration skill is turned on later", async () => {
+    const core = seed(fresh(), true);
+    core.projects = [];
+    renderFresh(core);
+    await screen.findByRole("heading", { name: "Set up agent CLIs" });
+
+    expect(await screen.findByText(/you can see it here or in Settings › Skills/)).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Collaboration skill" })).toBeNull();
   });
 
   it("does not open the setup when the Core says the first run is over", async () => {

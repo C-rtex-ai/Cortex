@@ -14,11 +14,13 @@ import type { CortexClient, TerminalClient } from "../api/client";
 import { toErrorDto } from "../api/errors";
 import type {
   AgentDto,
+  VoiceClipDto,
   CortexEventDto,
   CreateAgentRequest,
   CreateProjectRequest,
   ErrorDto,
   ProjectDto,
+  ReferenceInput,
   UpdateAgentRequest,
 } from "../api/types";
 import { SELECTED_AGENT_KEY, recall, remember } from "../windowMemory";
@@ -47,9 +49,19 @@ interface AgentsApi {
   /** The model names a runtime offers in the New agent dialog. Rejects with an `ErrorDto`. */
   listRuntimeModels(runtimeId: string): Promise<string[]>;
   /** Resolves `true` once the Core accepted the instruction; `typed` types it into the Agent's terminal and submits it. */
-  sendInstruction(agentId: string, input: string, typed?: boolean): Promise<boolean>;
+  /** `references`: the files and tasks a structured instruction points at, checked and resolved by the Core. */
+  /** `voice`: the clip a structured instruction was dictated from (WIT-48), kept by the feed. */
+  sendInstruction(
+    agentId: string,
+    input: string,
+    typed?: boolean,
+    references?: ReferenceInput[],
+    voice?: VoiceClipDto,
+  ): Promise<boolean>;
   /** Reject with an `ErrorDto`. */
   createProject(request: CreateProjectRequest): Promise<ProjectDto>;
+  /** Forgets the project in the Core, then drops it from the list. Rejects with an `ErrorDto`, e.g. `project.in_use`. */
+  removeProject(projectId: string): Promise<void>;
   createAgent(request: CreateAgentRequest): Promise<AgentDto>;
   /** Rejects with an `ErrorDto`, e.g. `agent.state_conflict` while the Agent has a live session. */
   updateAgent(agentId: string, request: UpdateAgentRequest): Promise<AgentDto>;
@@ -232,12 +244,19 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
           throw toErrorDto(reason);
         }
       },
-      sendInstruction: async (agentId, input, typed = false) =>
+      sendInstruction: async (agentId, input, typed = false, references, voice) =>
         (
           await runCommand(
             agentId,
             "send",
-            () => (typed ? typeInTerminal(client, agentId, input) : client.sendToAgent(agentId, input)),
+            () =>
+              typed
+                ? typeInTerminal(client, agentId, input)
+                : voice
+                  ? client.sendToAgent(agentId, input, references ?? [], voice)
+                  : references?.length
+                    ? client.sendToAgent(agentId, input, references)
+                    : client.sendToAgent(agentId, input),
             () => undefined,
           )
         ).ok,
@@ -246,6 +265,14 @@ export function AgentsProvider({ client, children }: { client: CortexClient; chi
           const project = await client.createProject(request);
           dispatch({ type: "projectAdded", project });
           return project;
+        } catch (reason) {
+          throw toErrorDto(reason);
+        }
+      },
+      removeProject: async (projectId) => {
+        try {
+          await client.removeProject(projectId);
+          dispatch({ type: "projectRemoved", projectId });
         } catch (reason) {
           throw toErrorDto(reason);
         }

@@ -8,16 +8,31 @@ import {
   type AgentsAction,
   type AgentsState,
 } from "../state/agentsReducer";
-import { errorDto, makeAgent, makeWork } from "./fakeCore";
+import { errorDto, makeAgent, makeProject, makeWork } from "./fakeCore";
 
 function run(state: AgentsState, ...actions: AgentsAction[]): AgentsState {
   return actions.reduce(agentsReducer, state);
 }
 
+describe("projects", () => {
+  const first = makeProject({ project_id: "p1" });
+  const second = makeProject({ project_id: "p2" });
+  const listed = run(initialAgentsState, { type: "projectAdded", project: first }, { type: "projectAdded", project: second });
+
+  it("drops a removed project and keeps the others in order", () => {
+    expect(run(listed, { type: "projectRemoved", projectId: "p1" }).projects).toEqual([second]);
+  });
+
+  it("leaves the list as it is when the removed project is not in it", () => {
+    expect(run(listed, { type: "projectRemoved", projectId: "p3" }).projects).toEqual([first, second]);
+  });
+});
+
 const line = (seq: number, text = `line ${seq}`, stream: OutputLineDto["stream"] = "stdout"): OutputLineDto => ({
   seq,
   stream,
   text,
+  at: null,
 });
 
 describe("snapshots", () => {

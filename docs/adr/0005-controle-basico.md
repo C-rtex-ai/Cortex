@@ -91,6 +91,16 @@ Usuário: `resource.limit_reached`. Integração: `process.record_failed`, `reco
 - O `KILL_ON_JOB_CLOSE` (ADR 0003) faz o SO encerrar as árvores quando o Cortex morre; órfãos reais são raros (falha ao encerrar o job, processo desfeito do job) e o recovery cobre o resto.
 - Fora do Windows o Process Manager não controla árvores (como na S4); o recovery compila, mas não encerra nada.
 
+## Revisão de 2026-11-27 (CORE EVOLUTION, sessão 1; WIT-53)
+
+Três falhas no ciclo `start`/`stop`, cada uma com teste em `cortex-application/src/runtime/tests.rs`:
+
+1. **Panic do adapter** ao abrir ou encerrar a Session escapava do caso de uso. A entrada nunca saía do registry: o Agent ficava preso em `STARTING` ou `STOPPING`, o slot ficava tomado e o stop seguinte esperava sem fim. Agora a chamada falha como um erro, `runtime.adapter_panicked` (interno), e a Session é encerrada. É a mesma regra que o despacho já aplicava a `send` e `set_model`.
+2. **Stop que interrompe um start** e não consegue encerrar o processo respondia `STOPPED`. Se a limpeza do start também falha, o Agent vai a `CRASHED` com a causa antes de a Session sair.
+3. **Espera sem prazo:** `wait_until_finished` não tinha limite. Agora o stop espera no máximo 30 s (o mesmo prazo do shutdown). Passado o prazo, o Agent vai a `CRASHED` com `runtime.stop_timed_out` (integração). A Session e o slot continuam do start, que os libera quando termina; até lá um novo start responde `agent.state_conflict`.
+
+Janela conhecida e não alterada: entre `ACTIVE → LOST` e o `finish` do tratamento da saída, um stop concorrente responde `STOPPED` com a entrada ainda registrada, e um start imediato recebe `agent.state_conflict`. Esperar ali pode travar a própria thread que reporta a saída.
+
 ## Mudança de configuração
 
 `config.json` ganha `resources.max_active_processes` (padrão 6). O arquivo existente sem a seção continua válido; o padrão é gravado só quando o arquivo é criado.

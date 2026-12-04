@@ -15,7 +15,7 @@ use cortex_application::{
     Agent, AgentState, CortexError, CreateAgentRequest, Event, HealthState, InteractionMode,
     OutputStream, Project, Subscription,
 };
-use cortex_bootstrap::{BootOptions, RunningCore, start, start_with};
+use cortex_bootstrap::{BootOptions, RunningCore, start_isolated, start_with};
 use cortex_domain::runtime::AgentRuntime;
 use cortex_domain::testing::{FakeRuntime, FakeStart};
 use serde_json::json;
@@ -208,7 +208,7 @@ fn a_configured_claude_code_that_does_not_exist_fails_the_start_with_a_remediati
         .to_string(),
     )
     .unwrap();
-    let core = start(setup.options()).unwrap();
+    let core = start_isolated(setup.options()).unwrap();
     let project = core
         .api()
         .create_project("Demo", &setup.project_dir())
@@ -243,8 +243,11 @@ fn every_production_adapter_is_registered_and_a_missing_cli_is_unavailable_not_f
     let data_dir = setup.options().data_dir.unwrap();
     let missing = setup.root.path().join("No Such Dir");
     let runtimes: serde_json::Map<String, serde_json::Value> = [
+        ("antigravity", "agy.exe"),
         ("claude-code", "claude.exe"),
         ("codex", "codex.exe"),
+        ("cursor", "node.exe"),
+        ("kilo", "kilo.exe"),
         ("opencode", "opencode.exe"),
     ]
     .into_iter()
@@ -256,7 +259,7 @@ fn every_production_adapter_is_registered_and_a_missing_cli_is_unavailable_not_f
     )
     .unwrap();
 
-    let core = start(setup.options()).unwrap();
+    let core = start_isolated(setup.options()).unwrap();
 
     let listed: Vec<String> = core
         .api()
@@ -265,7 +268,17 @@ fn every_production_adapter_is_registered_and_a_missing_cli_is_unavailable_not_f
         .into_iter()
         .map(|view| view.runtime_id)
         .collect();
-    assert_eq!(listed, ["claude-code", "codex", "opencode"]);
+    assert_eq!(
+        listed,
+        [
+            "antigravity",
+            "claude-code",
+            "codex",
+            "cursor",
+            "kilo",
+            "opencode"
+        ]
+    );
     let deadline = Instant::now() + Duration::from_secs(20);
     let views = loop {
         let views = core.api().list_runtimes().unwrap();
@@ -291,7 +304,7 @@ fn every_production_adapter_is_registered_and_a_missing_cli_is_unavailable_not_f
         .api()
         .create_project("Demo", &setup.project_dir())
         .unwrap();
-    for runtime_id in ["codex", "opencode"] {
+    for runtime_id in ["antigravity", "codex", "cursor", "kilo", "opencode"] {
         let agent = create_agent(&core, &project, runtime_id, &[]);
         let error = core.api().start_agent(agent.agent_id()).unwrap_err();
         assert_eq!(error.code(), "runtime.not_installed", "{runtime_id}");
@@ -362,7 +375,7 @@ fn pid_is_running(pid: u32) -> bool {
 }
 
 fn boot_production(setup: &Setup) -> (RunningCore, Project) {
-    let core = start(setup.options()).unwrap();
+    let core = start_isolated(setup.options()).unwrap();
     let project = core
         .api()
         .create_project("Demo", &setup.project_dir())
@@ -486,6 +499,25 @@ fn real_claude_code_terminal_draws_its_interface_resizes_and_stops_without_lefto
         let slice = core.api().read_terminal(id, &session, None).unwrap();
         String::from_utf8_lossy(&slice.data).contains("Claude")
     });
+    // The test's folder is new to Claude Code, so it first asks whether to
+    // trust it, and while it asks it ignores the console's close: the stop
+    // then has to end it by force (QA B-03). Answered as the start-up probe
+    // does, so the stop below meets the CLI's own interface.
+    let screen = |after: Option<u64>| {
+        let slice = core.api().read_terminal(id, &session, after).unwrap();
+        let text = cortex_domain::redaction::strip_terminal(&String::from_utf8_lossy(&slice.data));
+        (text.to_lowercase().split_whitespace().collect::<String>(), slice.next)
+    };
+    thread::sleep(Duration::from_secs(2));
+    let (shown, next) = screen(None);
+    if shown.contains("trustthisfolder") || shown.contains("trustthefilesinthisfolder") {
+        core.api().write_terminal(id, &session, "\u{1b}[B").unwrap();
+        thread::sleep(Duration::from_millis(400));
+        core.api().write_terminal(id, &session, "\r").unwrap();
+        wait_until("the interface after the trust question", || {
+            screen(Some(next)).0.contains("shortcuts")
+        });
+    }
     core.api().resize_terminal(id, &session, 100, 30).unwrap();
     assert_eq!(
         core.api()
@@ -567,6 +599,36 @@ fn real_codex_terminal_draws_its_interface_resizes_and_stops_without_leftovers()
     });
 }
 
+/// Kilo's TUI (ADR 0052): it draws its logo in block characters and no word
+/// of plain text that survives the console's cursor moves.
+#[test]
+#[ignore = "starts the installed Kilo CLI interactively (nothing is typed); run with --ignored"]
+fn real_kilo_terminal_draws_its_interface_resizes_and_stops_without_leftovers() {
+    real_terminal_comes_up_resizes_and_stops("kilo", |bytes| {
+        String::from_utf8_lossy(bytes).contains('█')
+    });
+}
+
+/// Cursor Agent's TUI (ADR 0052), started with `--trust`, so no trust
+/// question waits in a new Project folder.
+#[test]
+#[ignore = "starts the installed Cursor Agent CLI interactively (nothing is typed); run with --ignored"]
+fn real_cursor_terminal_draws_its_interface_resizes_and_stops_without_leftovers() {
+    real_terminal_comes_up_resizes_and_stops("cursor", |bytes| {
+        String::from_utf8_lossy(bytes).contains("Cursor Agent")
+    });
+}
+
+/// Antigravity's TUI (ADR 0052): in a new Project folder it asks whether to
+/// trust it, which stays unanswered.
+#[test]
+#[ignore = "starts the installed Antigravity CLI interactively (nothing is typed); run with --ignored"]
+fn real_antigravity_terminal_draws_its_interface_resizes_and_stops_without_leftovers() {
+    real_terminal_comes_up_resizes_and_stops("antigravity", |bytes| {
+        String::from_utf8_lossy(bytes).contains("Antigravity")
+    });
+}
+
 /// OpenCode's TUI (ADR 0006): OpenCode 2 is started with `--standalone`, so
 /// its server is inside the tree Cortex ends, not the shared background
 /// service. It paints the whole screen, so a kilobyte of drawing is the sign.
@@ -625,6 +687,22 @@ fn real_claude_code_completes_a_turn_and_reports_its_result() {
         AgentState::Ready,
         "the session goes on after the turn"
     );
+    // What the turn used reached the Usage Monitor (ADR 0047).
+    let agents = core
+        .usage()
+        .snapshot()
+        .runtimes
+        .into_iter()
+        .find(|runtime| runtime.runtime_id == "claude-code")
+        .and_then(|runtime| runtime.agents)
+        .expect("the turn's usage is in Claude Code's entry");
+    println!("Claude Code agents: {agents:?}");
+    assert_eq!(agents.turns, 1);
+    assert!(
+        agents.input_tokens > 0 && agents.output_tokens > 0,
+        "{agents:?}"
+    );
+    assert!(agents.cost_usd.is_some_and(|cost| cost > 0.0), "{agents:?}");
 
     let stopped = core.api().stop_agent(id).unwrap();
     assert_eq!(stopped.state(), AgentState::Stopped);

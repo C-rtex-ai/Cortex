@@ -49,3 +49,31 @@
   font-size: 11px;
   color: var(--text-secondary);
 }
+
+.icon {
+  flex: none;
+}
+
+.iconBacklog {
+  color: var(--text-disabled);
+}
+
+.iconProgress {
+  color: var(--warning);
+}
+
+.iconReview {
+  color: var(--info);
+}
+
+.iconDone {
+  color: var(--violet);
+}
+
+.iconFailed {
+  color: var(--failure);
+}
+
+.iconCancelled {
+  color: var(--text-disabled);
+}

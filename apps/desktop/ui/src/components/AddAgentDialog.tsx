@@ -11,20 +11,29 @@ import {
 
 import { toErrorDto } from "../api/errors";
 import { ORCHESTRATOR_ROLE_CAPABILITY, type ErrorDto, type InteractionMode } from "../api/types";
-import { DEFAULT_RUNTIME_ID, runtimeHasTerminal, runtimeLabel, runtimeModelHint } from "../runtimes";
+import {
+  DEFAULT_RUNTIME_ID,
+  modelLabel,
+  resolveModelName,
+  runtimeLabel,
+  runtimeModelHint,
+} from "../runtimes";
 import { useAgents } from "../state/AgentsProvider";
 import { Button } from "./Button";
 import { ErrorNotice } from "./ErrorNotice";
 import { OrchestratorRoleField } from "./OrchestratorRoleField";
 import styles from "./AddAgentDialog.module.css";
 
+/** The Model list's entry for a name typed by hand; it cannot be a model name itself. */
+const OTHER_MODEL = "__other__";
+
 const NEW_PROJECT_VALUE = "";
 /** The longest name the Core takes (`display_name`). */
 const MAX_NAME_CHARS = 64;
 /** What each interaction mode gives the operator (ADR 0006). */
 export const INTERACTION_HINTS: Record<InteractionMode, string> = {
-  structured: "A console in the right panel: send instructions and read the structured output.",
-  terminal: "The runtime's own terminal in the agent's card, with its own input. Console instructions are typed into it.",
+  structured: "A chat in Chats: send instructions and read the structured output.",
+  terminal: "The runtime's own terminal in the agent's card, with its own input. Chat instructions are typed into it.",
 };
 const FOCUSABLE = "button, input, select, textarea";
 
@@ -104,7 +113,7 @@ export function trapFocus(event: KeyboardEvent<HTMLFormElement>) {
   }
 }
 
-export function AddAgentDialog({ onClose }: { onClose: () => void }) {
+export function AddAgentDialog({ onClose, initialRuntimeId = DEFAULT_RUNTIME_ID }: { onClose: () => void; initialRuntimeId?: string }) {
   const { state, createProject, createAgent, listRuntimeModels } = useAgents();
   const { projects } = state;
   const titleId = useId();
@@ -117,24 +126,21 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
   const [projectId, setProjectId] = useState<string | null>(projects[0]?.project_id ?? null);
   const [projectName, setProjectName] = useState("");
   const [rootPath, setRootPath] = useState("");
-  const [runtimeId, setRuntimeId] = useState(DEFAULT_RUNTIME_ID);
-  const [preferred, setInteraction] = useState<InteractionMode>("terminal");
+  const [runtimeId, setRuntimeId] = useState(initialRuntimeId);
   const [orchestratorChosen, setOrchestratorChosen] = useState(false);
   const [model, setModel] = useState("");
+  // "Other…" in the Model list: the name typed is resolved by resolveModelName when the Agent is created.
+  const [otherModel, setOtherModel] = useState(false);
+  const [typedModel, setTypedModel] = useState("");
   // The runtime the Core lists for the choice; the default when it is not listed (the Core then refuses it).
   const runtimes = state.runtimes;
   const runtime = runtimes.find((candidate) => candidate.runtime_id === runtimeId) ?? runtimes[0];
   const chosenRuntimeId = runtime?.runtime_id ?? DEFAULT_RUNTIME_ID;
-  const terminalAvailable = runtimeHasTerminal(runtime);
   /** The role counts only where the runtime can keep an orchestrator to coordinating (ADR 0035). */
   const canOrchestrate = runtime?.capabilities.includes(ORCHESTRATOR_ROLE_CAPABILITY) === true;
   const orchestrator = orchestratorChosen && canOrchestrate;
-  /**
-   * Terminal is the default; a runtime without an interactive terminal cannot keep it, so the choice falls back to
-   * structured. An orchestrator is always structured: a terminal is the CLI's own interface, which Cortex cannot restrict.
-   */
-  const interaction: InteractionMode =
-    !orchestrator && preferred === "terminal" && terminalAvailable ? "terminal" : "structured";
+  /** New agents are always structured: their chat is in Chats and Cortex reads every turn (no terminal mode to pick). */
+  const interaction: InteractionMode = "structured";
   /** The names the runtime offers, tagged with the runtime they were listed for, so a stale answer is never shown. */
   const [modelList, setModelList] = useState<{ runtimeId: string; names: string[]; error?: ErrorDto }>({
     runtimeId: "",
@@ -142,6 +148,7 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
   });
   const modelsReady = modelList.runtimeId === chosenRuntimeId;
   const names = modelsReady ? modelList.names : [];
+  const chosenModel = otherModel ? resolveModelName(typedModel, names, chosenRuntimeId) : model;
   const modelHint = !modelsReady
     ? "Loading the models of this runtime…"
     : modelList.error
@@ -152,6 +159,9 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
   const [problems, setProblems] = useState<{ name?: string; projectName?: string; rootPath?: string }>({});
   const [error, setError] = useState<ErrorDto | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // Interaction and Model have defaults that suit a first agent: they are asked about only when someone opens them.
+  const [advanced, setAdvanced] = useState(false);
+  const advancedId = useId();
 
   useModalFocus(nameInput, submitting, onClose);
 
@@ -206,7 +216,7 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
         display_name: name.trim(),
         project_id: targetId,
         runtime_id: chosenRuntimeId,
-        config: model.trim() === "" ? {} : { model: model.trim() },
+        config: chosenModel === "" ? {} : { model: chosenModel },
         interaction,
         // Only when set: a worker's request is what it always was.
         ...(orchestrator ? { role: "orchestrator" as const } : {}),
@@ -222,6 +232,8 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
     setRuntimeId(id);
     // A model is the runtime's own: the one chosen for another runtime does not carry over.
     setModel("");
+    setOtherModel(false);
+    setTypedModel("");
   };
 
   return (
@@ -344,44 +356,67 @@ export function AddAgentDialog({ onClose }: { onClose: () => void }) {
           runtimeName={runtimeLabel(chosenRuntimeId, runtimes)}
         />
 
-        <Field
-          label="Interaction"
-          hint={orchestrator ? "An orchestrator runs in the structured mode: it has no terminal." : INTERACTION_HINTS[interaction]}
-        >
-          {(control) => (
-            <select
-              {...control}
-              className={styles.input}
-              value={interaction}
-              disabled={orchestrator}
-              onChange={(event) => setInteraction(event.target.value as InteractionMode)}
-            >
-              <option value="structured">Structured</option>
-              <option value="terminal" disabled={!terminalAvailable}>
-                Terminal
-              </option>
-            </select>
+        <div className={styles.advanced}>
+          <button
+            type="button"
+            className={styles.advancedToggle}
+            aria-expanded={advanced}
+            aria-controls={advanced ? advancedId : undefined}
+            onClick={() => setAdvanced((open) => !open)}
+          >
+            Advanced options
+          </button>
+          {advanced ? null : (
+            <span className={styles.advancedSummary}>
+              {chosenModel === "" ? "Default model" : chosenModel}
+            </span>
           )}
-        </Field>
-
-        <Field label="Model" hint={modelHint}>
-          {(control) => (
-            <select
-              {...control}
-              className={styles.input}
-              value={model}
-              disabled={!modelsReady}
-              onChange={(event) => setModel(event.target.value)}
-            >
-              <option value="">Default</option>
-              {names.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          )}
-        </Field>
+        </div>
+        {advanced ? (
+          <div id={advancedId} className={styles.advancedFields}>
+            <Field label="Model" hint={modelHint}>
+              {(control) => (
+                <select
+                  {...control}
+                  className={styles.input}
+                  value={otherModel ? OTHER_MODEL : model}
+                  disabled={!modelsReady}
+                  onChange={(event) => {
+                    setOtherModel(event.target.value === OTHER_MODEL);
+                    if (event.target.value !== OTHER_MODEL) setModel(event.target.value);
+                  }}
+                >
+                  <option value="">Default</option>
+                  {names.map((name) => (
+                    <option key={name} value={name}>
+                      {modelLabel(chosenRuntimeId, name)}
+                    </option>
+                  ))}
+                  <option value={OTHER_MODEL}>Other…</option>
+                </select>
+              )}
+            </Field>
+            {otherModel ? (
+              <Field
+                label="Model name"
+                hint={chosenModel === "" ? "Type it as you know it, e.g. fable 5.1: it is corrected." : `Used as ${chosenModel}`}
+              >
+                {(control) => (
+                  <input
+                    {...control}
+                    className={`${styles.input} ${styles.mono}`}
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="fable 5.1"
+                    value={typedModel}
+                    onChange={(event) => setTypedModel(event.target.value)}
+                  />
+                )}
+              </Field>
+            ) : null}
+          </div>
+        ) : null}
 
         {error ? <ErrorNotice error={error} /> : null}
 

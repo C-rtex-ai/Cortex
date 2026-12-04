@@ -131,25 +131,60 @@ pub const RUNTIME_CONTRACT_VERSION: u32 = 2;
 /// Cortex tools (ADR 0035).
 pub const ORCHESTRATOR_ROLE: &str = "orchestrator_role";
 
+/// The variable Cortex adds to the session of a terminal-mode Agent started
+/// while YOLO is on (ADR 0043). That CLI asks the person in its own terminal,
+/// where Cortex cannot answer, so its adapter starts it with the CLI's own
+/// flag that bypasses the questions.
+pub const YOLO_ENV: &str = "CORTEX_YOLO";
+
+/// Whether `environment` asks for the session to start in YOLO.
+pub fn yolo_requested(environment: &[EnvVar]) -> bool {
+    environment.iter().any(|variable| variable.name == YOLO_ENV)
+}
+
 /// What an adapter tells an Orchestrator's model it is (ADR 0035). It explains
 /// the role and what to do when a worker fails; it grants and withholds
 /// nothing, since the restriction is enforced by the Core and the runtime's
 /// flags (the CLI has no tool to run code with, and the Core refuses any it
 /// asks for), so a model that ignores it still cannot work on the project.
 pub const ORCHESTRATOR_CHARTER: &str = "\
-You are a Cortex orchestrator. You coordinate other agents; you never do their work. \
-You have no tool to read, change or run anything in the project, and you must not try to.\n\
+You are a Cortex orchestrator. You research and plan yourself, then coordinate worker agents; \
+you never change or run anything in the project, and you must not try to. Where your runtime gives \
+them, you may read the project's files and the web (read, search, fetch) to understand the request; \
+the code graph tools work everywhere.\n\
 \n\
 Your tools are the Cortex tools only. Use list_projects, list_runtimes, list_agents and \
-get_agent_status to see what exists; create_agent and update_agent to create and configure \
-worker agents in your own project; start_agent to start them; post_message to give a worker \
-its work or ask for its status, and read_messages and ack_message to receive and settle the \
-messages that users and workers send you.\n\
+get_agent_status to see what exists, and list_accounts for the CLI accounts and their quotas \
+when the user added any; create_objective to plan the work as tasks, and \
+list_tasks, get_task_status and get_objective_report to follow them; create_agent and \
+update_agent to create and configure worker agents in your own project; start_agent to start \
+them; post_message to ask a worker about its task, and read_messages and ack_message to \
+receive and settle the \
+messages that users and workers send you. read_group and post_to_group are the main group, the \
+chat the user shares with every agent: read it when Cortex tells you of a post, answer there \
+when the post is for you. graph_status, graph_query, graph_explain and graph_affected read the \
+project's code graph: the files, functions and classes and how they depend on each other.\n\
 \n\
-When you are asked to write, change, test or run anything, decide which worker should, create \
-and configure it if none fits, start it, and send it the request with post_message. Then \
-follow its messages and tell the user how the work is going and what came out of it.\n\
+When you are asked to write, change, test or run anything, plan before any worker exists. \
+First understand the request yourself: what is asked, its constraints and how to tell it is \
+done. Ask the code graph where that part of the project is and what depends on it, read the files \
+and instructions that matter, and look up documentation on the web when you need it. Never create a \
+task or a worker to research, inspect, read files or skills, or plan: that is your job, and Cortex \
+refuses analysis tasks from you. Then \
+split it with create_objective into tasks, each one turn of a coding agent: a description \
+complete enough to do it without asking, with its acceptance criteria; depends_on only when a \
+task needs another's result; and paths, the project files it will change, so tasks writing the \
+same file never run at once. Do not split work just to have more tasks. Only then look at \
+list_tasks: Cortex hands each ready task to an idle worker that fits it, by itself. Create and \
+start a worker only for tasks that no existing agent can take, never more than the tasks that \
+can run at the same time; Cortex refuses create_agent and start_agent while no task of the \
+project waits. \
+Never send the work itself with post_message: the task is the work. Then follow the tasks and \
+tell the user how the work is going and what came out of it (get_objective_report).\n\
 \n\
+Cortex tells you at once when a worker's turn fails (a message from Cortex: the kind of \
+error, the model, the task and what Cortex does next). After a limit or a refused credential it \
+already moves the task to another model or runtime by itself; do not retry it yourself. \
 If a worker fails, is stopped or cannot be started, say so plainly and propose what to do \
 (another worker, a different configuration, or waiting for the user). Never do the work \
 yourself instead and never report as done what was not.";
@@ -232,6 +267,11 @@ pub struct RuntimeCapabilities {
     /// ([`Self::permission_prompts`]), which refuses all that is not a Cortex
     /// tool. A runtime that cannot guarantee both must not declare it.
     pub orchestrator_role: bool,
+    /// The session's CLI runs shell commands that find the `cortex` command
+    /// on the `PATH` Cortex gives the session and reach the Cortex endpoint
+    /// with the session's credential: the route of collaboration (WIT-22, ADR
+    /// 0037). Declared only for a CLI whose shell tool was seen to do it.
+    pub cortex_cli: bool,
     pub process_strategy: ProcessStrategy,
 }
 
@@ -251,6 +291,7 @@ impl RuntimeCapabilities {
             (self.model_switching, model_routing::MODEL_SWITCHING),
             (self.permission_prompts, approval::PERMISSION_PROMPTS),
             (self.orchestrator_role, ORCHESTRATOR_ROLE),
+            (self.cortex_cli, crate::collaboration::CORTEX_CLI),
         ]
         .into_iter()
         .filter_map(|(declared, name)| declared.then_some(name))
@@ -570,8 +611,21 @@ impl TurnFailureKind {
     }
 }
 
+/// What one turn used, as the runtime counts it (ADR 0047). Never estimated:
+/// a number the runtime does not give is not filled in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnUsage {
+    /// Tokens the model read, cached or not.
+    pub input_tokens: u64,
+    /// Tokens the model wrote, reasoning included.
+    pub output_tokens: u64,
+    /// What the runtime says the turn cost, in US dollars; `None` when it
+    /// does not say.
+    pub cost_usd: Option<f64>,
+}
+
 /// What a session reports to the Core, normalized by the adapter.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RuntimeEvent {
     /// Text the runtime produced for the user, read from `stream`.
     Output { stream: OutputStream, text: String },
@@ -593,6 +647,9 @@ pub enum RuntimeEvent {
     /// The runtime no longer waits for the answer to `request_id` (the turn
     /// was interrupted, for one).
     PermissionWithdrawn { request_id: String },
+    /// What the turn that is ending used; once, just before its `TurnEnded`,
+    /// and only from a runtime that counts it (ADR 0047).
+    Usage(TurnUsage),
     /// A turn ended; only from a runtime that declares `turn_completion`.
     TurnEnded(TurnOutcome),
     /// The terminal of a terminal session shows a question the CLI asks
@@ -674,5 +731,10 @@ mod tests {
             ..RuntimeCapabilities::default()
         };
         assert_eq!(coordinating.declared(), ["orchestrator_role"]);
+        let collaborating = RuntimeCapabilities {
+            cortex_cli: true,
+            ..RuntimeCapabilities::default()
+        };
+        assert_eq!(collaborating.declared(), ["cortex_cli"]);
     }
 }

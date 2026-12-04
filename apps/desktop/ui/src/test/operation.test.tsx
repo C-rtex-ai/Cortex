@@ -10,13 +10,20 @@ import {
   makeAttempt,
   makeObjective,
 } from "./fakeCore";
-import { renderApp } from "./renderApp";
+import { openPage, renderApp as renderWindow } from "./renderApp";
 
-const orchestrator = () => within(screen.getByRole("complementary", { name: "Orchestrator" }));
-const log = () => orchestrator().getByRole("log", { name: "Orchestrator messages" });
+/** The window on Chats, whose main group shows the Objectives that run (WIT-47: the console is gone). */
+async function renderApp(...args: Parameters<typeof renderWindow>) {
+  const rendered = await renderWindow(...args);
+  await openPage(rendered.user, "Chats");
+  return rendered;
+}
+
+const orchestrator = () => within(screen.getByRole("region", { name: "Main group" }));
+const log = () => orchestrator().getByRole("region", { name: "Tasks" });
 
 async function openTasks(core: FakeCore) {
-  const rendered = await renderApp(core);
+  const rendered = await renderWindow(core);
   await rendered.user.click(screen.getByRole("button", { name: "Tasks" }));
   await screen.findByRole("heading", { name: "Tasks" });
   return rendered;
@@ -48,7 +55,7 @@ function jobs() {
   return { core, alpha, objective };
 }
 
-describe("Orchestrator panel: pause and resume (S15 actions, S16 surface)", () => {
+describe("Console tasks: pause and resume (S15 actions, S16 surface)", () => {
   it("pauses an Objective, says what the pause does, and resumes it", async () => {
     const { core, objective } = jobs();
     const { user } = await renderApp(core);
@@ -59,7 +66,6 @@ describe("Orchestrator panel: pause and resume (S15 actions, S16 surface)", () =
     const entry = within(await within(log()).findByRole("group", { name: "Objective Jobs" }));
     expect(await entry.findByText("PAUSED")).toBeInTheDocument();
     expect(entry.getByText("Paused · running attempts end by themselves")).toBeInTheDocument();
-    expect(entry.getByText("The objective is paused")).toBeInTheDocument(); // why "Next job" waits
     expect(entry.queryByRole("button", { name: "Pause objective Jobs" })).toBeNull();
     // A pause that only drains may still be tightened, and the Objective still cancels.
     expect(entry.getByRole("button", { name: /^Pause objective Jobs and interrupt/ })).toBeEnabled();
@@ -69,7 +75,6 @@ describe("Orchestrator panel: pause and resume (S15 actions, S16 surface)", () =
 
     expect(core.callsTo("resumeObjective")).toEqual([[objective.objective_id, undefined]]);
     await waitFor(() => expect(entry.queryByText(/^Paused/)).toBeNull());
-    expect(entry.getByText("Waiting for Long job")).toBeInTheDocument();
     expect(entry.getByRole("button", { name: "Pause objective Jobs" })).toBeEnabled();
   });
 
@@ -181,7 +186,10 @@ describe("Orchestrator panel: pause and resume (S15 actions, S16 surface)", () =
       return onEvent(handler);
     };
     await renderApp(core, { awaitLoad: false });
-    await within(log()).findByRole("button", { name: "Pause objective Jobs" });
+    // The strip appears once the Objectives are read.
+    await within(await orchestrator().findByRole("region", { name: "Tasks" })).findByRole("button", {
+      name: "Pause objective Jobs",
+    });
 
     // Nobody hears this announcement: the subscription is not made yet.
     await act(async () => {
@@ -266,29 +274,56 @@ function build() {
   return { core, alpha, beta };
 }
 
-describe("Tasks screen: the graph, the evidence and the move (S16)", () => {
-  it("shows where each Task stands in the graph, and which ones can run in parallel", async () => {
-    const { core } = build();
-    await openTasks(core);
+/** Opens the page of the task named `title` with a click on its row (WIT-61). */
+async function openTask(user: { click(element: Element): Promise<void> }, title: string) {
+  await user.click(await within(screen.getByRole("table", { name: "Tasks" })).findByRole("row", { name: title }));
+  await screen.findByRole("heading", { level: 1, name: title });
+}
 
-    expect(await screen.findByText("Step 1 · unblocks Backend (RUNNING), Frontend (READY)")).toBeInTheDocument();
+async function backToList(user: { click(element: Element): Promise<void> }) {
+  await user.click(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("button", { name: "Tasks" }));
+}
+
+/** The tasks a property of the open task's page names ("Waits for", "Unblocks"), or null without it. */
+function linked(property: string): string[] | null {
+  const term = screen.queryByText(property, { selector: "dt" });
+  if (!term) return null;
+  return Array.from(term.nextElementSibling!.children).map((item) => item.textContent ?? "");
+}
+
+describe("Tasks screen: the graph, the evidence and the move (S16)", () => {
+  it("shows what each Task waits for and what it unblocks", async () => {
+    const { core } = build();
+    const { user } = await openTasks(core);
+
+    await openTask(user, "Setup");
+    expect(linked("Waits for")).toBeNull();
+    expect(linked("Unblocks")).toEqual(["Backend", "Frontend"]);
+    await backToList(user);
     // Backend and Frontend wait for the same Task and are waited for by the same Task: they run in parallel.
-    expect(screen.getAllByText("Step 2 · after Setup (COMPLETED) · unblocks Ship (CREATED)")).toHaveLength(2);
-    expect(screen.getByText("Step 3 · after Backend (RUNNING), Frontend (READY)")).toBeInTheDocument();
+    await openTask(user, "Frontend");
+    expect(linked("Waits for")).toEqual(["Setup"]);
+    expect(linked("Unblocks")).toEqual(["Ship"]);
+    await backToList(user);
+    await openTask(user, "Ship");
+    expect(linked("Waits for")).toEqual(["Backend", "Frontend"]);
+    expect(linked("Unblocks")).toBeNull();
   });
 
   it("shows no graph for a Task alone in its Objective", async () => {
     const core = new FakeCore();
     core.objectives = [makeObjective([{ title: "Alone", status: "READY" }])];
-    await openTasks(core);
+    const { user } = await openTasks(core);
+    await openTask(user, "Alone");
 
-    await screen.findAllByText("Alone");
-    expect(screen.queryByText(/^Step \d/)).toBeNull();
+    expect(linked("Waits for")).toBeNull();
+    expect(linked("Unblocks")).toBeNull();
   });
 
   it("gives access to why a Task is complete, what it handed over and where it ran", async () => {
     const { core } = build();
-    await openTasks(core);
+    const { user } = await openTasks(core);
+    await openTask(user, "Setup");
 
     expect(await screen.findByText("Evidence · verification passed (exit 0) · Handed over")).toBeInTheDocument();
     expect(screen.getByText("src/parser.rs · 120 bytes")).toBeInTheDocument();
@@ -300,8 +335,9 @@ describe("Tasks screen: the graph, the evidence and the move (S16)", () => {
   it("moves a Task that waits to another Agent of its project, as of the attempt shown", async () => {
     const { core, beta } = build();
     const { user } = await openTasks(core);
+    await openTask(user, "Frontend");
 
-    await user.click(await screen.findByRole("button", { name: "Move task Frontend to another agent" }));
+    await user.click(screen.getByRole("button", { name: "Move task Frontend to another agent" }));
     await user.selectOptions(screen.getByRole("combobox", { name: "Agent for task Frontend" }), beta.agent_id);
     await user.click(screen.getByRole("button", { name: "Confirm the move of task Frontend" }));
 
@@ -315,8 +351,9 @@ describe("Tasks screen: the graph, the evidence and the move (S16)", () => {
     const { core, beta } = build();
     core.objectives[0].tasks[2].assigned_agent_id = beta.agent_id;
     const { user } = await openTasks(core);
+    await openTask(user, "Frontend");
 
-    await user.click(await screen.findByRole("button", { name: "Move task Frontend to another agent" }));
+    await user.click(screen.getByRole("button", { name: "Move task Frontend to another agent" }));
     const choice = screen.getByRole("combobox", { name: "Agent for task Frontend" });
     expect(choice).toHaveValue(beta.agent_id);
     await user.selectOptions(choice, "");
@@ -327,12 +364,15 @@ describe("Tasks screen: the graph, the evidence and the move (S16)", () => {
 
   it("offers the move only for a Task that waits", async () => {
     const { core } = build();
-    await openTasks(core);
+    const { user } = await openTasks(core);
 
-    await screen.findByRole("button", { name: "Move task Frontend to another agent" });
-    expect(screen.getByRole("button", { name: "Move task Ship to another agent" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Move task Backend to another agent" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Move task Setup to another agent" })).toBeNull();
+    for (const [title, offered] of [["Frontend", true], ["Ship", true], ["Backend", false], ["Setup", false]] as const) {
+      await openTask(user, title);
+      const move = screen.queryByRole("button", { name: `Move task ${title} to another agent` });
+      if (offered) expect(move).toBeEnabled();
+      else expect(move).toBeNull();
+      await backToList(user);
+    }
   });
 
   it("shows the Core's refusal of a move and keeps the form open", async () => {
@@ -341,8 +381,9 @@ describe("Tasks screen: the graph, the evidence and the move (S16)", () => {
       throw errorDto("task.state_conflict", "Its last attempt is still ending on agent alpha");
     };
     const { user } = await openTasks(core);
+    await openTask(user, "Frontend");
 
-    await user.click(await screen.findByRole("button", { name: "Move task Frontend to another agent" }));
+    await user.click(screen.getByRole("button", { name: "Move task Frontend to another agent" }));
     await user.click(screen.getByRole("button", { name: "Confirm the move of task Frontend" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Its last attempt is still ending on agent alpha");
@@ -352,9 +393,12 @@ describe("Tasks screen: the graph, the evidence and the move (S16)", () => {
   it("closes the form without moving anything", async () => {
     const { core } = build();
     const { user } = await openTasks(core);
+    await openTask(user, "Frontend");
 
-    await user.click(await screen.findByRole("button", { name: "Move task Frontend to another agent" }));
-    await user.click(screen.getByRole("button", { name: "Close the move of task Frontend" }));
+    const move = screen.getByRole("button", { name: "Move task Frontend to another agent" });
+    await user.click(move);
+    expect(move).toHaveAttribute("aria-expanded", "true");
+    await user.click(move);
 
     expect(screen.queryByRole("combobox", { name: "Agent for task Frontend" })).toBeNull();
     expect(core.callsTo("reassignTask")).toEqual([]);

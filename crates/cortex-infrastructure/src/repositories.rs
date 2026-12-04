@@ -4,16 +4,20 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cortex_domain::agent::Agent;
+use cortex_domain::collaboration::CollaborationLog;
 use cortex_domain::conversation::Conversation;
 use cortex_domain::error::{CortexError, ErrorCategory};
+use cortex_domain::github::{GitHubLink, GitHubLinkRepository};
 use cortex_domain::ids::{AgentId, CorrelationId, ObjectiveId, ProjectId};
 use cortex_domain::message::MessageLog;
 use cortex_domain::ports::{
-    AgentRepository, ConversationRepository, FilesystemPort, MessageRepository,
-    ObjectiveRepository, ProjectRepository, ProposalRepository, SettingsRepository,
-    SetupRecordRepository, SkillApprovalRepository, StoragePort,
+    AgentRepository, CollaborationRepository, ConversationRepository, FilesystemPort,
+    MessageRepository, ObjectiveRepository, ProjectContextRepository, ProjectRepository,
+    ProposalRepository, SettingsRepository, SetupRecordRepository, SkillApprovalRepository,
+    StoragePort,
 };
 use cortex_domain::project::Project;
+use cortex_domain::project_context::{InstructionDecision, ProjectContext};
 use cortex_domain::proposal::ProposalLog;
 use cortex_domain::settings::{CoreSettings, SETTINGS_RECORD, SETTINGS_SCHEMA_VERSION};
 use cortex_domain::skill::SkillApproval;
@@ -30,9 +34,12 @@ const AGENTS_RECORD: &str = "agents";
 const OBJECTIVES_RECORD: &str = "objectives";
 const CONVERSATIONS_RECORD: &str = "conversations";
 const SKILLS_RECORD: &str = "skills";
+const PROJECT_CONTEXT_RECORD: &str = "project_context";
 const SETUP_RECORD: &str = "setup";
 const MESSAGES_RECORD: &str = "messages";
 const PROPOSALS_RECORD: &str = "proposals";
+const COLLABORATION_RECORD: &str = "collaboration";
+const GITHUB_LINKS_RECORD: &str = "github_links";
 const SCHEMA_VERSION: u32 = 1;
 /// `objectives.json` since sprint S06: the Executions of the Tasks are the
 /// Objective's `executions`, beside its `tasks`. Every other record stays 1.
@@ -95,6 +102,21 @@ impl ProjectRepository for FileProjectRepository {
 
     fn list(&self, correlation_id: &CorrelationId) -> Result<Vec<Project>, CortexError> {
         self.projects.load(correlation_id)
+    }
+
+    fn remove(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<bool, CortexError> {
+        let mut removed = false;
+        self.projects.modify(correlation_id, |projects| {
+            let before = projects.len();
+            projects.retain(|stored| stored.project_id() != project_id);
+            removed = projects.len() < before;
+            Ok(())
+        })?;
+        Ok(removed)
     }
 }
 
@@ -493,6 +515,206 @@ impl SkillApprovalRepository for FileSkillApprovals {
     }
 }
 
+/// What Cortex keeps for each Project besides the Project: the user's
+/// decisions about its instruction files, one entry per Project, stored as the
+/// `project_context` record (ADR 0039). An entry holds one Project's decisions
+/// only, so no Project reads another's. The text a user approved is kept as a
+/// copy under `snapshots` (`<snapshots>/<project id>/<fingerprint>.md`), the
+/// file an Agent is handed to read.
+pub struct FileProjectContext {
+    contexts: Collection<ProjectContext>,
+    snapshots: PathBuf,
+}
+
+impl FileProjectContext {
+    pub fn new(storage: Arc<dyn StoragePort>, snapshots: PathBuf) -> Self {
+        Self {
+            contexts: Collection::new(storage, PROJECT_CONTEXT_RECORD, |context| {
+                context.project_id.as_str()
+            }),
+            snapshots,
+        }
+    }
+
+    /// The folder of a Project's copies. A name that could climb out of the
+    /// snapshots folder (an id is Cortex's own, but a record can be edited)
+    /// is written with `_` for every character that is not a letter, digit,
+    /// `-` or `_`.
+    fn snapshot_dir(&self, project_id: &ProjectId) -> PathBuf {
+        let name: String = project_id
+            .as_str()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        self.snapshots.join(name)
+    }
+}
+
+impl ProjectContextRepository for FileProjectContext {
+    fn snapshot_path(&self, project_id: &ProjectId, fingerprint: &str) -> PathBuf {
+        // A fingerprint is a SHA-256 in hex; anything else names no copy.
+        let name = if !fingerprint.is_empty() && fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            fingerprint
+        } else {
+            "invalid"
+        };
+        self.snapshot_dir(project_id).join(format!("{name}.md"))
+    }
+
+    fn decisions(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Vec<InstructionDecision>, CortexError> {
+        Ok(self
+            .contexts
+            .load(correlation_id)?
+            .into_iter()
+            .find(|context| &context.project_id == project_id)
+            .map(|context| context.decisions)
+            .unwrap_or_default())
+    }
+
+    fn decide(
+        &self,
+        project_id: &ProjectId,
+        decision: &InstructionDecision,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.contexts.modify(correlation_id, |contexts| {
+            let index = match contexts
+                .iter()
+                .position(|context| &context.project_id == project_id)
+            {
+                Some(index) => index,
+                None => {
+                    contexts.push(ProjectContext {
+                        project_id: project_id.clone(),
+                        decisions: Vec::new(),
+                    });
+                    contexts.len() - 1
+                }
+            };
+            let decisions = &mut contexts[index].decisions;
+            match decisions
+                .iter_mut()
+                .find(|stored| stored.path == decision.path)
+            {
+                Some(stored) => *stored = decision.clone(),
+                None => decisions.push(decision.clone()),
+            }
+            Ok(())
+        })
+    }
+
+    fn forget(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.contexts.modify(correlation_id, |contexts| {
+            contexts.retain(|context| &context.project_id != project_id);
+            Ok(())
+        })?;
+        // The copies go with the decisions. A folder that is already gone is
+        // what was asked for.
+        match std::fs::remove_dir_all(self.snapshot_dir(project_id)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(CortexError::new(
+                "storage.write_failed",
+                ErrorCategory::Integration,
+                format!("The copies kept for project {project_id} could not be removed: {error}"),
+                correlation_id,
+            )
+            .with_cause(error)),
+        }
+    }
+}
+
+/// The repository and branch each Project follows on GitHub, one entry per Project, stored as the `github_links`
+/// record (ADR 0041). It holds names only, never a token.
+pub struct FileGitHubLinks {
+    links: Collection<StoredGitHubLink>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredGitHubLink {
+    project_id: String,
+    repository_id: u64,
+    full_name: String,
+    branch: String,
+}
+
+impl FileGitHubLinks {
+    pub fn new(storage: Arc<dyn StoragePort>) -> Self {
+        Self {
+            links: Collection::new(storage, GITHUB_LINKS_RECORD, |link| {
+                link.project_id.as_str()
+            }),
+        }
+    }
+}
+
+impl GitHubLinkRepository for FileGitHubLinks {
+    fn get(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<GitHubLink>, CortexError> {
+        Ok(self
+            .links
+            .load(correlation_id)?
+            .into_iter()
+            .find(|link| link.project_id == project_id.as_str())
+            .map(|link| GitHubLink {
+                repository_id: link.repository_id,
+                full_name: link.full_name,
+                branch: link.branch,
+            }))
+    }
+
+    fn set(
+        &self,
+        project_id: &ProjectId,
+        link: &GitHubLink,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let stored = StoredGitHubLink {
+            project_id: project_id.as_str().to_owned(),
+            repository_id: link.repository_id,
+            full_name: link.full_name.clone(),
+            branch: link.branch.clone(),
+        };
+        self.links.modify(correlation_id, |links| {
+            match links.iter_mut().find(|l| l.project_id == stored.project_id) {
+                Some(existing) => *existing = stored,
+                None => links.push(stored),
+            }
+            Ok(())
+        })
+    }
+
+    fn remove(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.links.modify(correlation_id, |links| {
+            links.retain(|link| link.project_id != project_id.as_str());
+            Ok(())
+        })
+    }
+}
+
 /// The first-run runtime setup (ADR 0015), stored as the `setup` record
 /// `{"finished_at": <unix ms>}`.
 pub struct FileSetupRecord {
@@ -742,6 +964,75 @@ impl ProposalRepository for FileProposalRepository {
         })?;
         self.storage
             .write_record(PROPOSALS_RECORD, SCHEMA_VERSION, &fields, correlation_id)
+    }
+}
+
+/// The collaboration (WIT-22, ADR 0037), stored as the `collaboration` record
+/// `{"enabled": [project ids], "delegations": [...]}` with `schema_version` 1.
+/// Its size is bounded by the log: the open delegations and the newest ones
+/// whose outcome was delivered.
+pub struct FileCollaborationRepository {
+    storage: Arc<dyn StoragePort>,
+}
+
+impl FileCollaborationRepository {
+    pub fn new(storage: Arc<dyn StoragePort>) -> Self {
+        Self { storage }
+    }
+
+    fn corrupt(problem: &str, correlation_id: &CorrelationId) -> CortexError {
+        CortexError::new(
+            CORRUPT_RECORD,
+            ErrorCategory::Integration,
+            format!("Record \"{COLLABORATION_RECORD}\" is not valid: {problem}"),
+            correlation_id,
+        )
+        .with_remediation(
+            "Fix collaboration.json by hand or delete it: collaboration turns off for every project and the delegations are forgotten.",
+        )
+    }
+}
+
+impl CollaborationRepository for FileCollaborationRepository {
+    fn load(&self, correlation_id: &CorrelationId) -> Result<CollaborationLog, CortexError> {
+        let Some(fields) =
+            self.storage
+                .read_record(COLLABORATION_RECORD, SCHEMA_VERSION, correlation_id)?
+        else {
+            return Ok(CollaborationLog::default());
+        };
+        let log: CollaborationLog = serde_path_to_error::deserialize(fields).map_err(|error| {
+            Self::corrupt(
+                &format!("{}: {}", error.path(), error.inner()),
+                correlation_id,
+            )
+            .with_cause(error)
+        })?;
+        log.check()
+            .map_err(|problem| Self::corrupt(&problem, correlation_id))?;
+        Ok(log)
+    }
+
+    fn save(
+        &self,
+        log: &CollaborationLog,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let fields = serde_json::to_value(log).map_err(|error| {
+            CortexError::new(
+                "storage.serialize_failed",
+                ErrorCategory::Internal,
+                format!("Record \"{COLLABORATION_RECORD}\" could not be serialized"),
+                correlation_id,
+            )
+            .with_cause(error)
+        })?;
+        self.storage.write_record(
+            COLLABORATION_RECORD,
+            SCHEMA_VERSION,
+            &fields,
+            correlation_id,
+        )
     }
 }
 
@@ -2100,6 +2391,203 @@ line two"
     }
 
     #[test]
+    fn project_context_is_kept_per_project_and_survives_a_reload() {
+        let dir = TempDir::new().unwrap();
+        let storage = || {
+            Arc::new(FileStorage::new(
+                dir.path().to_path_buf(),
+                Arc::new(LocalFilesystem),
+            ))
+        };
+        let (one, two) = (ProjectId::from_string("p1"), ProjectId::from_string("p2"));
+        let decision = |path: &str, included: bool, fingerprint: &str| InstructionDecision {
+            path: path.to_owned(),
+            included,
+            fingerprint: fingerprint.to_owned(),
+            decided_at: Timestamp::from_unix_millis(5),
+        };
+        let context = FileProjectContext::new(storage(), dir.path().join("project-context"));
+        assert!(context.decisions(&one, &cid()).unwrap().is_empty());
+
+        context
+            .decide(&one, &decision("CLAUDE.md", true, "a"), &cid())
+            .unwrap();
+        context
+            .decide(&one, &decision("AGENTS.md", true, "b"), &cid())
+            .unwrap();
+        context
+            .decide(&one, &decision("CLAUDE.md", false, "a"), &cid())
+            .unwrap();
+        context
+            .decide(&two, &decision("CLAUDE.md", true, "z"), &cid())
+            .unwrap();
+
+        let reloaded = FileProjectContext::new(storage(), dir.path().join("project-context"));
+        assert_eq!(
+            reloaded.decisions(&one, &cid()).unwrap(),
+            [
+                decision("CLAUDE.md", false, "a"),
+                decision("AGENTS.md", true, "b")
+            ]
+        );
+        // Another Project's decision about the same path is its own.
+        assert_eq!(
+            reloaded.decisions(&two, &cid()).unwrap(),
+            [decision("CLAUDE.md", true, "z")]
+        );
+        let stored: Value = serde_json::from_str(
+            &fs::read_to_string(dir.path().join("project_context.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stored["schema_version"], 1);
+
+        reloaded.forget(&one, &cid()).unwrap();
+
+        assert!(reloaded.decisions(&one, &cid()).unwrap().is_empty());
+        assert_eq!(reloaded.decisions(&two, &cid()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn decisions_made_at_the_same_time_are_all_kept() {
+        let dir = TempDir::new().unwrap();
+        let context = Arc::new(FileProjectContext::new(
+            Arc::new(FileStorage::new(
+                dir.path().to_path_buf(),
+                Arc::new(LocalFilesystem),
+            )),
+            dir.path().join("project-context"),
+        ));
+        let project = ProjectId::from_string("p1");
+
+        let threads: Vec<_> = (0..8)
+            .map(|index| {
+                let (context, project) = (Arc::clone(&context), project.clone());
+                std::thread::spawn(move || {
+                    let decision = InstructionDecision {
+                        path: format!("d{index}/AGENTS.md"),
+                        included: index % 2 == 0,
+                        fingerprint: "f".to_owned(),
+                        decided_at: Timestamp::from_unix_millis(1),
+                    };
+                    context.decide(&project, &decision, &cid()).unwrap();
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+
+        let decisions = context.decisions(&project, &cid()).unwrap();
+        assert_eq!(decisions.len(), 8, "{decisions:?}");
+    }
+
+    #[test]
+    fn the_copy_of_an_approved_text_has_a_path_of_cortex_that_no_name_can_bend() {
+        let dir = TempDir::new().unwrap();
+        let snapshots = dir.path().join("project-context");
+        let context = FileProjectContext::new(
+            Arc::new(FileStorage::new(
+                dir.path().to_path_buf(),
+                Arc::new(LocalFilesystem),
+            )),
+            snapshots.clone(),
+        );
+        let fingerprint = "ab12".repeat(16);
+
+        let path = context.snapshot_path(&ProjectId::from_string("p-1_x"), &fingerprint);
+
+        assert_eq!(
+            path,
+            snapshots.join("p-1_x").join(format!("{fingerprint}.md"))
+        );
+        // A record that was edited cannot climb out of the folder.
+        let climbing = context.snapshot_path(&ProjectId::from_string("../../etc"), "../evil");
+        assert!(climbing.starts_with(&snapshots), "{climbing:?}");
+        assert_eq!(climbing.file_name().unwrap(), "invalid.md");
+        assert_eq!(climbing.parent().unwrap(), snapshots.join("______etc"));
+        assert_eq!(
+            context
+                .snapshot_path(&ProjectId::from_string("p1"), "")
+                .file_name()
+                .unwrap(),
+            "invalid.md"
+        );
+    }
+
+    #[test]
+    fn forgetting_a_project_removes_its_copies_and_only_its_own() {
+        let dir = TempDir::new().unwrap();
+        let snapshots = dir.path().join("project-context");
+        let context = FileProjectContext::new(
+            Arc::new(FileStorage::new(
+                dir.path().to_path_buf(),
+                Arc::new(LocalFilesystem),
+            )),
+            snapshots,
+        );
+        let (one, two) = (ProjectId::from_string("p1"), ProjectId::from_string("p2"));
+        for project in [&one, &two] {
+            let copy = context.snapshot_path(project, "abc123");
+            fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            fs::write(&copy, "approved text").unwrap();
+        }
+
+        context.forget(&one, &cid()).unwrap();
+        // Nothing left to remove is not an error.
+        context.forget(&one, &cid()).unwrap();
+
+        assert!(!context.snapshot_path(&one, "abc123").exists());
+        assert!(
+            !context
+                .snapshot_path(&one, "abc123")
+                .parent()
+                .unwrap()
+                .exists()
+        );
+        assert_eq!(
+            fs::read_to_string(context.snapshot_path(&two, "abc123")).unwrap(),
+            "approved text"
+        );
+    }
+
+    #[test]
+    fn a_project_is_removed_by_id_and_only_that_one() {
+        let dir = TempDir::new().unwrap();
+        let storage = Arc::new(FileStorage::new(
+            dir.path().to_path_buf(),
+            Arc::new(LocalFilesystem),
+        ));
+        let projects = FileProjectRepository::new(storage);
+        let project = |id: &str| {
+            Project::new(
+                ProjectId::from_string(id),
+                cortex_domain::name::DisplayName::try_from(format!("Project {id}")).unwrap(),
+                dir.path().to_path_buf(),
+                Timestamp::from_unix_millis(1),
+            )
+        };
+        projects.insert(&project("p1"), &cid()).unwrap();
+        projects.insert(&project("p2"), &cid()).unwrap();
+
+        assert!(
+            projects
+                .remove(&ProjectId::from_string("p1"), &cid())
+                .unwrap()
+        );
+        assert!(
+            !projects
+                .remove(&ProjectId::from_string("p1"), &cid())
+                .unwrap()
+        );
+
+        let left = projects.list(&cid()).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].project_id().as_str(), "p2");
+        // The folder on disk is not touched.
+        assert!(dir.path().is_dir());
+    }
+
+    #[test]
     fn the_settings_survive_a_restart_and_a_missing_or_broken_file_is_told_apart() {
         let dir = TempDir::new().unwrap();
         let storage = || {
@@ -2229,6 +2717,8 @@ line two"
                 },
                 reader: AgentId::from_string("b"),
                 kind: MessageKind::Status,
+                topic: Default::default(),
+                task_id: None,
                 action: None,
                 body: format!("body of {id}"),
                 reply_to: None,
@@ -2274,6 +2764,67 @@ line two"
     }
 
     #[test]
+    fn the_collaboration_survives_a_reload_and_a_broken_or_newer_file_is_refused() {
+        use cortex_domain::collaboration::{Delegation, NewDelegation};
+        use cortex_domain::ids::{DelegationId, TaskId};
+
+        let dir = TempDir::new().unwrap();
+        let storage = || {
+            Arc::new(FileStorage::new(
+                dir.path().to_path_buf(),
+                Arc::new(LocalFilesystem),
+            ))
+        };
+        let repository = FileCollaborationRepository::new(storage());
+        assert_eq!(
+            repository.load(&cid()).unwrap(),
+            CollaborationLog::default(),
+            "nothing stored: every project is off"
+        );
+
+        let mut log = CollaborationLog::default();
+        log.set_enabled(&ProjectId::from_string("p1"), true);
+        log.record(Delegation::new(NewDelegation {
+            delegation_id: DelegationId::from_string("d1"),
+            project_id: ProjectId::from_string("p1"),
+            from: AgentId::from_string("a"),
+            to: AgentId::from_string("b"),
+            chain: vec![AgentId::from_string("a")],
+            objective_id: ObjectiveId::from_string("o1"),
+            task_id: TaskId::from_string("t1"),
+            title: "Review".to_owned(),
+            correlation_id: cid(),
+            created_at: Timestamp::from_unix_millis(5),
+        }));
+        repository.save(&log, &cid()).unwrap();
+
+        let reloaded = FileCollaborationRepository::new(storage())
+            .load(&cid())
+            .unwrap();
+        assert_eq!(reloaded, log);
+        let path = dir.path().join("collaboration.json");
+        let stored: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(stored["schema_version"], 1);
+        assert_eq!(stored["enabled"], json!(["p1"]));
+        assert_eq!(stored["delegations"][0]["delegation_id"], "d1");
+
+        let mut repeated = stored.clone();
+        repeated["delegations"] = json!([
+            stored["delegations"][0].clone(),
+            stored["delegations"][0].clone()
+        ]);
+        fs::write(&path, repeated.to_string()).unwrap();
+        assert_eq!(repository.load(&cid()).unwrap_err().code(), CORRUPT_RECORD);
+        let mut newer = stored;
+        newer["schema_version"] = json!(2);
+        fs::write(&path, newer.to_string()).unwrap();
+        assert_eq!(
+            repository.load(&cid()).unwrap_err().code(),
+            UNSUPPORTED_SCHEMA_VERSION
+        );
+    }
+
+    #[test]
     fn the_proposals_survive_a_reload_and_a_broken_or_newer_file_is_refused() {
         use cortex_domain::ids::ProposalId;
         use cortex_domain::proposal::{NewProposal, Plan, ProposalState, Source};
@@ -2306,6 +2857,8 @@ line two"
                     runtime: Some("claude-code".to_owned()),
                     model: None,
                 },
+                context: None,
+                replans: None,
             },
             Timestamp::from_unix_millis(5),
             &cid(),
@@ -2347,5 +2900,82 @@ line two"
             repository.load(&cid()).unwrap_err().code(),
             UNSUPPORTED_SCHEMA_VERSION
         );
+    }
+}
+
+#[cfg(test)]
+mod github_link_tests {
+    use cortex_domain::testing::SequentialIds;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::filesystem::LocalFilesystem;
+
+    fn cid() -> CorrelationId {
+        CorrelationId::generate(&SequentialIds::new("corr"))
+    }
+
+    fn links(dir: &TempDir) -> FileGitHubLinks {
+        FileGitHubLinks::new(Arc::new(FileStorage::new(
+            dir.path().to_path_buf(),
+            Arc::new(LocalFilesystem),
+        )))
+    }
+
+    fn link(full_name: &str, branch: &str) -> GitHubLink {
+        GitHubLink {
+            repository_id: 42,
+            full_name: full_name.to_owned(),
+            branch: branch.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_link_is_kept_per_project_replaced_and_removed_without_touching_the_others() {
+        let dir = TempDir::new().unwrap();
+        let (one, two) = (ProjectId::from_string("p1"), ProjectId::from_string("p2"));
+        let repository = links(&dir);
+        assert_eq!(repository.get(&one, &cid()).unwrap(), None);
+
+        repository
+            .set(&one, &link("acme/widgets", "main"), &cid())
+            .unwrap();
+        repository
+            .set(&two, &link("acme/other", "dev"), &cid())
+            .unwrap();
+        repository
+            .set(&one, &link("acme/widgets", "release"), &cid())
+            .unwrap();
+        // Another instance reads what was written.
+        assert_eq!(
+            links(&dir).get(&one, &cid()).unwrap(),
+            Some(link("acme/widgets", "release"))
+        );
+        assert_eq!(
+            links(&dir).get(&two, &cid()).unwrap(),
+            Some(link("acme/other", "dev"))
+        );
+
+        repository.remove(&one, &cid()).unwrap();
+        repository.remove(&one, &cid()).unwrap();
+        assert_eq!(repository.get(&one, &cid()).unwrap(), None);
+        assert_eq!(
+            repository.get(&two, &cid()).unwrap(),
+            Some(link("acme/other", "dev"))
+        );
+    }
+
+    #[test]
+    fn the_record_holds_names_and_no_token() {
+        let dir = TempDir::new().unwrap();
+        links(&dir)
+            .set(
+                &ProjectId::from_string("p1"),
+                &link("acme/widgets", "main"),
+                &cid(),
+            )
+            .unwrap();
+        let text = std::fs::read_to_string(dir.path().join("github_links.json")).unwrap();
+        assert!(text.contains("acme/widgets") && !text.to_lowercase().contains("token"));
     }
 }

@@ -5,30 +5,35 @@
 - LOGS_DIR_NAME · constant · L15-L15 — const LOGS_DIR_NAME: &str = "logs";
 - SKILLS_DIR_NAME · constant · L16-L16 — const SKILLS_DIR_NAME: &str = "skills";
 - WORKTREES_DIR_NAME · constant · L17-L17 — const WORKTREES_DIR_NAME: &str = "worktrees";
-- CortexDirs · struct · L23-L27 — pub struct CortexDirs
-- DataDirSource · enum · L31-L37 — pub enum DataDirSource
-- as_str · function · L40-L47 — pub fn as_str(self) -> &'static str
-- discover · function · L57-L71 — pub fn discover(
-- default_data_dir · function · L75-L77 — pub fn default_data_dir(correlation_id: &CorrelationId) -> Result<PathBuf, CortexError>
-- resolve · function · L79-L132 — fn resolve(
-- data_dir · function · L134-L136 — pub fn data_dir(&self) -> &Path
-- source · function · L138-L140 — pub fn source(&self) -> DataDirSource
-- remembered_skipped · function · L143-L145 — pub fn remembered_skipped(&self) -> Option<&str>
-- logs_dir · function · L147-L149 — pub fn logs_dir(&self) -> PathBuf
-- skills_dir · function · L152-L154 — pub fn skills_dir(&self) -> PathBuf
-- worktrees_dir · function · L157-L159 — pub fn worktrees_dir(&self) -> PathBuf
-- default_base_dir · function · L163-L170 — fn default_base_dir(
-- default_base_dir · function · L173-L181 — fn default_base_dir(
-- unresolved · function · L183-L193 — fn unresolved(reason: &str, correlation_id: &CorrelationId) -> CortexError
-- tests · module · L196-L333 — mod tests
-- FixedId · struct · L201-L201 — struct FixedId;
-- new_id · function · L204-L206 — fn new_id(&self) -> String
-- env_with · function · L209-L217 — fn env_with(
-- resolve · function · L219-L224 — fn resolve(
-- resolve_remembering · function · L226-L237 — fn resolve_remembering(
-- DEFAULT_BASE · constant · L240-L243 — const DEFAULT_BASE: &[(&str, &str)] = &[
-- resolves_in_order_explicit_then_env_then_local_app_data · function · L247-L265 — fn resolves_in_order_explicit_then_env_then_local_app_data()
-- the_remembered_workspace_comes_after_the_environment_and_before_the_default · function · L268-L285 — fn the_remembered_workspace_comes_after_the_environment_and_before_the_default()
-- a_remembered_workspace_that_cannot_be_opened_leaves_the_default_and_says_why · function · L288-L314 — fn a_remembered_workspace_that_cannot_be_opened_leaves_the_default_and_says_why()
-- rejects_a_relative_data_directory · function · L317-L324 — fn rejects_a_relative_data_directory()
-- reports_when_no_default_location_exists · function · L327-L332 — fn reports_when_no_default_location_exists()
+- SNAPSHOTS_DIR_NAME · constant · L18-L18 — const SNAPSHOTS_DIR_NAME: &str = "snapshots";
+- WORKSPACE_DIR_NAME · constant · L19-L19 — const WORKSPACE_DIR_NAME: &str = ".cortex";
+- CortexDirs · struct · L25-L29 — pub struct CortexDirs
+- DataDirSource · enum · L33-L39 — pub enum DataDirSource
+- as_str · function · L42-L49 — pub fn as_str(self) -> &'static str
+- discover · function · L59-L73 — pub fn discover(
+- default_data_dir · function · L77-L79 — pub fn default_data_dir(correlation_id: &CorrelationId) -> Result<PathBuf, CortexError>
+- workspace_data_dir · function · L84-L94 — pub fn workspace_data_dir(folder: &Path) -> PathBuf
+- resolve · function · L96-L149 — fn resolve(
+- data_dir · function · L151-L153 — pub fn data_dir(&self) -> &Path
+- source · function · L155-L157 — pub fn source(&self) -> DataDirSource
+- remembered_skipped · function · L160-L162 — pub fn remembered_skipped(&self) -> Option<&str>
+- logs_dir · function · L164-L166 — pub fn logs_dir(&self) -> PathBuf
+- skills_dir · function · L169-L171 — pub fn skills_dir(&self) -> PathBuf
+- snapshots_dir · function · L174-L176 — pub fn snapshots_dir(&self) -> PathBuf
+- worktrees_dir · function · L179-L181 — pub fn worktrees_dir(&self) -> PathBuf
+- default_base_dir · function · L185-L192 — fn default_base_dir(
+- default_base_dir · function · L195-L203 — fn default_base_dir(
+- unresolved · function · L205-L215 — fn unresolved(reason: &str, correlation_id: &CorrelationId) -> CortexError
+- tests · module · L218-L369 — mod tests
+- FixedId · struct · L223-L223 — struct FixedId;
+- new_id · function · L226-L228 — fn new_id(&self) -> String
+- env_with · function · L231-L239 — fn env_with(
+- resolve · function · L241-L246 — fn resolve(
+- resolve_remembering · function · L248-L259 — fn resolve_remembering(
+- DEFAULT_BASE · constant · L262-L265 — const DEFAULT_BASE: &[(&str, &str)] = &[
+- resolves_in_order_explicit_then_env_then_local_app_data · function · L269-L287 — fn resolves_in_order_explicit_then_env_then_local_app_data()
+- the_remembered_workspace_comes_after_the_environment_and_before_the_default · function · L290-L307 — fn the_remembered_workspace_comes_after_the_environment_and_before_the_default()
+- a_remembered_workspace_that_cannot_be_opened_leaves_the_default_and_says_why · function · L310-L336 — fn a_remembered_workspace_that_cannot_be_opened_leaves_the_default_and_says_why()
+- a_workspace_folder_keeps_its_files_in_a_cortex_folder · function · L339-L350 — fn a_workspace_folder_keeps_its_files_in_a_cortex_folder()
+- rejects_a_relative_data_directory · function · L353-L360 — fn rejects_a_relative_data_directory()
+- reports_when_no_default_location_exists · function · L363-L368 — fn reports_when_no_default_location_exists()

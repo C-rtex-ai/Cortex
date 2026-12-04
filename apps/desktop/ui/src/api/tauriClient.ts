@@ -1,7 +1,8 @@
 import { getVersion } from "@tauri-apps/api/app";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open } from "@tauri-apps/plugin-dialog";
 
 import type { CortexClient, DesktopWindow } from "./client";
 import { toErrorDto } from "./errors";
@@ -19,7 +20,7 @@ export function inDesktopApp(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+async function call<T>(command: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
   if (!inDesktopApp()) {
     // Said plainly, instead of the JavaScript error of a missing bridge (QUAL-009).
     throw {
@@ -32,7 +33,23 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
     };
   }
   try {
-    return await invoke<T>(command, args);
+    return await (options ? invoke<T>(command, args, options) : invoke<T>(command, args));
+  } catch (reason) {
+    throw toErrorDto(reason);
+  }
+}
+
+async function pickWorkspaceFolder(): Promise<string | null> {
+  try {
+    return await open({ directory: true, multiple: false, title: "Choose the workspace folder" });
+  } catch (reason) {
+    throw toErrorDto(reason);
+  }
+}
+
+async function pickProjectFolder(): Promise<string | null> {
+  try {
+    return await open({ directory: true, multiple: false, title: "Choose the project folder" });
   } catch (reason) {
     throw toErrorDto(reason);
   }
@@ -43,8 +60,18 @@ export const tauriClient: CortexClient = {
   resetConfiguration: () => call("reset_configuration"),
   listWorkspaces: () => call("list_workspaces"),
   switchWorkspace: (path) => call("switch_workspace", { path }),
+  pickWorkspaceFolder,
+  pickProjectFolder,
   listProjects: () => call("list_projects"),
   createProject: (request) => call("create_project", { request }),
+  inspectProject: (projectId) => call("inspect_project", { projectId }),
+  listAgentConversations: () => call("list_agent_conversations"),
+  readAgentConversation: (agentId, otherAgentId) => call("read_agent_conversation", { agentId, otherAgentId }),
+  listCodeGraphs: () => call("list_code_graphs"),
+  refreshCodeGraph: (projectId) => call("refresh_code_graph", { projectId }),
+  setProjectInstruction: (projectId, path, include, fingerprint) =>
+    call("set_project_instruction", { projectId, path, fingerprint: include ? fingerprint : null }),
+  removeProject: (projectId) => call("remove_project", { projectId }),
   listRuntimes: () => call("list_runtimes"),
   listAgents: () => call("list_agents"),
   getAgent: (agentId) => call("get_agent", { agentId }),
@@ -73,7 +100,7 @@ export const tauriClient: CortexClient = {
   resumeObjective: (objectiveId, note) => call("resume_objective", { objectiveId, note: note ?? null }),
   reassignTask: (taskId, toAgentId, executionId, note) =>
     call("reassign_task", { taskId, toAgentId, executionId: executionId ?? null, note: note ?? null }),
-  sendToAgent: (agentId, input) => call("send_to_agent", { agentId, input }),
+  sendToAgent: (agentId, input, references, voice) => call("send_to_agent", { agentId, input, references, voice }),
   agentOutput: (agentId, after) => call("agent_output", { agentId, after }),
   agentTerminal: (agentId) => call("agent_terminal", { agentId }),
   readTerminal: (agentId, sessionId, after) => call("read_terminal", { agentId, sessionId, after }),
@@ -92,24 +119,90 @@ export const tauriClient: CortexClient = {
   listSkills: (agentId) => call("list_skills", { agentId }),
   setSkillEnabled: (skillId, enabled, fingerprint) =>
     call("set_skill_enabled", { skillId, fingerprint: enabled ? fingerprint : null }),
+  getCollaboration: (projectId) => call("get_collaboration", { projectId }),
+  setCollaboration: (projectId, enabled) => call("set_collaboration", { projectId, enabled }),
+  readGroup: (after) => call("read_group", { after: after ?? null }),
+  postToGroup: (text, references, voice) => call("post_to_group", { text, references, voice }),
+  speechStatus: () => call("speech_status"),
+  installWhisper: () => call("install_whisper"),
+  // Audio crosses the bridge as raw bytes; the vocabulary rides in a header, which holds ASCII only.
+  transcribeVoice: (wav, vocabulary) =>
+    call("transcribe_voice", wav, { headers: { "cortex-vocabulary": encodeURIComponent(JSON.stringify(vocabulary)) } }),
+  startDictation: () => call("start_dictation"),
+  stopDictation: () => call("stop_dictation"),
+  cancelDictation: () => call("cancel_dictation"),
+  saveVoiceClip: (audio) => call("save_voice_clip", audio),
+  readVoiceClip: (id) => call("read_voice_clip", { id }),
+  searchProjectFiles: (query) => call("search_project_files", { query }),
   listHooks: () => call("list_hooks"),
   listBehaviours: (agentId) => call("list_behaviors", { agentId }),
+  setBehaviourEnabled: (name, enabled) => call("set_behavior_enabled", { name, enabled }),
+  saveBehaviour: (entry) => call("save_behavior", { entry }),
+  removeBehaviour: (name) => call("remove_behavior", { name }),
+  listCliHooks: () => call("list_cli_hooks"),
+  setCliHookEnabled: (id, enabled) => call("set_cli_hook_enabled", { id, enabled }),
+  removeCliHook: (id) => call("remove_cli_hook", { id }),
   runtimeSetup: () => call("runtime_setup"),
   checkRuntimeSetup: () => call("check_runtime_setup"),
+  usageSnapshot: () => call("usage_snapshot"),
+  refreshUsage: () => call("refresh_usage"),
+  listCliAccounts: () => call("list_cli_accounts"),
+  addCliAccount: (runtimeId, label) => call("add_cli_account", { runtimeId, label }),
+  signInCliAccount: (accountId) => call("sign_in_cli_account", { accountId }),
+  removeCliAccount: (accountId) => call("remove_cli_account", { accountId }),
+  setCliAccountEnabled: (accountId, enabled) => call("set_cli_account_enabled", { accountId, enabled }),
+  selectCliAccount: (accountId) => call("select_cli_account", { accountId }),
+  pinCliAccount: (agentId, accountId) => call("pin_cli_account", { agentId, accountId }),
+  refreshCliAccounts: (accountId) => call("refresh_cli_accounts", { accountId }),
+  setCliAccountSettings: (settings) => call("set_cli_account_settings", { settings }),
   installRuntimes: (runtimeIds) => call("install_runtimes", { runtimeIds }),
   cancelRuntimeInstall: () => call("cancel_runtime_install"),
+  ponytailStatus: () => call("ponytail_status"),
+  installPonytail: (runtimeIds) => call("install_ponytail", { runtimeIds }),
+  browserView: () => call("browser_view"),
+  installBrowser: () => call("install_browser"),
+  closeBrowserSession: (sessionId) => call("close_browser_session", { sessionId }),
   finishRuntimeSetup: () => call("finish_runtime_setup"),
   getSettings: () => call("get_settings"),
   updateSettings: (automaticDecisions, defaultModel) => call("update_settings", { automaticDecisions, defaultModel }),
   listApprovals: () => call("list_approvals"),
   decideApproval: (approvalId, allow) => call("decide_approval", { approvalId, allow }),
+  listSnapshots: () => call("list_snapshots"),
+  restoreSnapshots: () => call("restore_snapshots"),
+  getYolo: () => call("get_yolo"),
+  setYolo: (enabled) => call("set_yolo", { enabled }),
   getPreferences: () => call("get_preferences"),
   updatePreferences: (preferences) => call("update_preferences", { preferences }),
+  getOnboarding: () => call("get_onboarding"),
+  updateOnboarding: (change) => call("update_onboarding", { change }),
   feedbackInvitationDue: () => call("feedback_invitation_due"),
   recordFeedbackSubmitted: () => call("record_feedback_submitted"),
   betaAccessToken: () => call("beta_access_token"),
   storeBetaAccessToken: (token) => call("store_beta_access_token", { token }),
   openLogsFolder: () => call("open_logs_folder"),
+  openDownloadUrl: (url) => call("open_download_url", { url }),
+  accountStatus: () => call("account_status"),
+  accountAvatar: () => call("account_avatar"),
+  signIn: (provider) => call("sign_in", { provider }),
+  cancelSignIn: () => call("cancel_sign_in"),
+  linkIdentity: (provider) => call("link_identity", { provider }),
+  unlinkIdentity: (identityId) => call("unlink_identity", { identityId }),
+  signOut: () => call("sign_out"),
+  githubStatus: () => call("github_status"),
+  githubBeginConnect: () => call("github_begin_connect"),
+  githubFinishConnect: () => call("github_finish_connect"),
+  githubCancel: () => call("github_cancel"),
+  githubDisconnect: () => call("github_disconnect"),
+  githubOpenPage: (page) => call("github_open_page", { page }),
+  githubRepositories: () => call("github_repositories"),
+  githubBranches: (fullName) => call("github_branches", { fullName }),
+  projectGithub: (projectId) => call("project_github", { projectId }),
+  setProjectGithubLink: (projectId, repositoryId, fullName, branch) =>
+    call("set_project_github_link", { projectId, repositoryId, fullName, branch }),
+  clearProjectGithubLink: (projectId) => call("clear_project_github_link", { projectId }),
+  repositoryChanges: (projectId) => call("repository_changes", { projectId }),
+  repositoryHistory: (projectId) => call("repository_history", { projectId }),
+  repositoryDiff: (projectId, path) => call("repository_diff", { projectId, path }),
   onEvent: (handler) => listen<CortexEventDto>(EVENT_NAME, (event) => handler(event.payload)),
 };
 

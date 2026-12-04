@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { toErrorDto } from "../api/errors";
 import type {
@@ -10,7 +10,6 @@ import type {
   ErrorDto,
   ParticipantDto,
 } from "../api/types";
-import { plainError } from "../plainError";
 import { useAgents } from "../state/AgentsProvider";
 import { useCollaboration } from "../state/CollaborationProvider";
 import { Button } from "./Button";
@@ -24,6 +23,7 @@ const STANDING: Record<CollaborationStanding, string> = {
   not_running: "Joins when started",
   unsupported: "Runtime not supported",
   terminal: "Terminal mode, not eligible",
+  orchestrator: "Orchestrator, reads by MCP",
 };
 
 const DELEGATION: Record<DelegationState, string> = {
@@ -131,29 +131,22 @@ function Message({ message, names }: { message: CollaborationMessageDto; names: 
 }
 
 /**
- * Collaboration (WIT-22): the one switch that lets the agents of a project see each other, message each other and
- * hand work over, who takes part and how each stands, and the latest delegations and messages. Turning it on needs
- * nothing else: Cortex puts the skill and the `cortex` command in the sessions it starts from then on.
+ * The collaboration skill (WIT-22, S14): the one switch that lets the agents of a project see each other, message each
+ * other and hand work over, who takes part and how each stands, and the latest delegations and messages. It lives in
+ * Settings › Skills and in the first-run setup of Runtimes. Turning it on asks first: Cortex then writes the skill into
+ * its data folder and puts it and the `cortex` command in the sessions it starts from then on.
  */
-export function CollaborationSection() {
+export function CollaborationSection({ whenNoProject = null }: { whenNoProject?: ReactNode } = {}) {
   const { restartAgent } = useAgents();
-  const { projects, projectId, choose, collaboration, error, changing, setEnabled } = useCollaboration();
+  const { projects, projectId, choose, collaboration, error } = useCollaboration();
   const [failure, setFailure] = useState<ErrorDto | null>(null);
   const [open, setOpen] = useState(true);
 
-  if (projectId === null) return null;
+  if (projectId === null) return <>{whenNoProject}</>;
   const names = new Map((collaboration?.participants ?? []).map((agent) => [agent.agent_id, agent.display_name]));
-  const blocked = collaboration !== null && !collaboration.enabled && collaboration.problem !== null;
+  // A variable, not a literal in the JSX: the notice may or may not take a `category`, depending on the ErrorNotice.
+  const problemNotice = collaboration?.problem ? { ...collaboration.problem, category: "user" as const } : null;
 
-  const toggle = async () => {
-    if (!collaboration) return;
-    setFailure(null);
-    try {
-      await setEnabled(!collaboration.enabled);
-    } catch (reason) {
-      setFailure(toErrorDto(reason));
-    }
-  };
   const restart = async (agentId: string) => {
     setFailure(null);
     try {
@@ -171,26 +164,16 @@ export function CollaborationSection() {
     .slice(0, 8);
 
   return (
-    <section className={styles.section} aria-label="Collaboration">
+    <section className={styles.section} aria-label="Collaboration skill">
       <div className={styles.head}>
-        <h2 className={styles.title}>Collaboration</h2>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={collaboration?.enabled ?? false}
-          aria-label="Collaboration"
+        <h2 className={styles.title}>Collaboration skill</h2>
+        <span
           className={styles.switch}
-          disabled={!collaboration || changing || blocked}
-          title={
-            blocked && collaboration?.problem
-              ? plainError({ ...collaboration.problem, category: "user" }).title
-              : "Lets the agents of this project message each other and hand work over"
-          }
-          onClick={() => void toggle()}
+          title="Lets the agents of this project message each other and hand work over. It is on for every project, set up when Cortex starts."
         >
           <span className={styles.knob} aria-hidden="true" />
-          <span className={styles.switchText}>{collaboration?.enabled ? "Turn off" : "Turn on"}</span>
-        </button>
+          <span className={styles.switchText}>{collaboration?.enabled ? "Always on" : "Not set up"}</span>
+        </span>
       </div>
       <div className={styles.sub}>
         {projects.length > 1 ? (
@@ -213,9 +196,9 @@ export function CollaborationSection() {
           {collaboration ? summary(collaboration) : error ? "Unavailable" : "Loading…"}
         </span>
       </div>
-      {collaboration?.problem ? (
+      {problemNotice ? (
         <div className={styles.notice}>
-          <ErrorNotice error={{ ...collaboration.problem, category: "user" }} />
+          <ErrorNotice error={problemNotice} />
         </div>
       ) : null}
       {failure || error ? (

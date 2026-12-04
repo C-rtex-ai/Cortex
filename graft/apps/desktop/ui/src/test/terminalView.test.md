@@ -27,5 +27,6 @@
 - setVisibility · function · L149-L152 — function setVisibility(state: "visible" | "hidden")
 - settle · function · L155-L155 — settle = ()
 - slot · function · L243-L243 — slot = ()
-- resizes · function · L677-L677 — resizes = (core: FakeCore)
-- mode · function · L843-L846 — mode = (name: string)
+- resizes · function · L679-L679 — resizes = (core: FakeCore)
+- fromMenu · function · L819-L822 — fromMenu = async (action: string)
+- mode · function · L846-L849 — mode = (name: string)

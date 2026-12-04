@@ -15,6 +15,11 @@ interface BehavioursApi {
   refresh(): Promise<void>;
   /** Chooses the Agent whose effective values are shown (`null` for none) and reads again. */
   selectAgent(agentId: string | null): Promise<void>;
+  /** Turns a behaviour on or off; rejects with the Core's error. */
+  setEnabled(name: string, enabled: boolean): Promise<void>;
+  /** Adds or replaces a behaviour; rejects with `behavior.invalid` and the problem. */
+  save(entry: Record<string, unknown>): Promise<void>;
+  remove(name: string): Promise<void>;
 }
 
 const BehavioursContext = createContext<BehavioursApi | null>(null);
@@ -69,9 +74,21 @@ export function BehavioursProvider({ client, children }: { client: CortexClient;
     [refresh],
   );
 
+  // An edit answers with the whole list as it now stands.
+  const edit = useCallback(async (change: Promise<BehavioursDto>) => {
+    const behaviours = await change;
+    setSnapshot({ behaviours, error: null });
+  }, []);
+  const setEnabled = useCallback(
+    (name: string, enabled: boolean) => edit(client.setBehaviourEnabled(name, enabled)),
+    [client, edit],
+  );
+  const save = useCallback((entry: Record<string, unknown>) => edit(client.saveBehaviour(entry)), [client, edit]);
+  const remove = useCallback((name: string) => edit(client.removeBehaviour(name)), [client, edit]);
+
   const api = useMemo<BehavioursApi>(
-    () => ({ ...snapshot, agentId, refresh, selectAgent }),
-    [snapshot, agentId, refresh, selectAgent],
+    () => ({ ...snapshot, agentId, refresh, selectAgent, setEnabled, save, remove }),
+    [snapshot, agentId, refresh, selectAgent, setEnabled, save, remove],
   );
   return <BehavioursContext.Provider value={api}>{children}</BehavioursContext.Provider>;
 }

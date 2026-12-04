@@ -54,6 +54,8 @@ fn new(id: &str, plan: Plan) -> NewProposal {
             runtime: Some("claude-code".to_owned()),
             model: None,
         },
+        context: None,
+        replans: None,
     }
 }
 
@@ -93,6 +95,100 @@ fn the_draft_of_a_plan_carries_no_agent_path_model_timeout_or_estimate() {
         assert!(task.timeout_secs.is_none() && task.model.is_none());
         assert_eq!(task.retry_policy, RetryPolicy::default());
     }
+}
+
+/// A planner answer with the reasoning of ADR 0055.
+fn structured() -> String {
+    json!({
+        "title": "Login",
+        "spec": {
+            "objective": "Users sign in with e-mail.",
+            "requirements": ["a login form"],
+            "constraints": ["keep the session cookie"],
+            "done_criteria": ["the login test passes"],
+            "complexity": "medium",
+            "ambiguities": ["is SSO needed?"]
+        },
+        "strategy": "Model first, then the page.",
+        "decisions": ["reuse the existing auth service"],
+        "risks": ["the cookie name is shared"],
+        "tasks": [
+            {"key": "model", "title": "Model", "description": "Add the user model.",
+             "files": ["src/user.rs"], "acceptance": ["the model has an e-mail"]},
+            {"key": "page", "title": "Page", "depends_on": ["model"],
+             "files": ["src/login.rs", "src/user.rs"]}
+        ]
+    })
+    .to_string()
+}
+
+#[test]
+fn a_structured_answer_keeps_its_reasoning_and_gives_each_agent_what_binds_its_task() {
+    let plan = plan(&structured());
+
+    let spec = plan.spec().unwrap();
+    assert_eq!(spec.complexity, Some(Estimate::Medium));
+    assert_eq!(spec.ambiguities, ["is SSO needed?"]);
+    assert_eq!(plan.strategy(), "Model first, then the page.");
+    assert_eq!(plan.risks(), ["the cookie name is shared"]);
+    plan.validate(&project(), &cid()).unwrap();
+
+    let draft = plan.draft(project());
+    // The files become the Task's lease; the context is its description.
+    assert_eq!(draft.tasks[0].paths, ["src/user.rs"]);
+    assert_eq!(draft.tasks[1].paths, ["src/login.rs", "src/user.rs"]);
+    assert_eq!(
+        draft.tasks[0].description,
+        "Add the user model.\n\nAcceptance criteria:\n- the model has an e-mail\n\n\
+         Files this task is expected to change (another task writing them waits):\n- src/user.rs\
+         \n\nConstraints of the objective:\n- keep the session cookie\n\n\
+         Decisions of the plan:\n- reuse the existing auth service"
+    );
+    assert!(draft.tasks[1].description.starts_with("Files this task"));
+}
+
+#[test]
+fn a_plan_of_the_older_shape_reads_and_stores_as_it_did() {
+    let stored = json!({"title": "Login", "tasks": [{
+        "key": "a", "title": "A", "description": "", "type": "implementation",
+        "priority": "normal", "depends_on": [], "requirements": [], "estimate": null
+    }]});
+
+    let plan: Plan = serde_json::from_value(stored.clone()).unwrap();
+
+    assert!(plan.spec().is_none() && plan.strategy().is_empty());
+    assert_eq!(serde_json::to_value(&plan).unwrap(), stored);
+    assert_eq!(plan.draft(project()).tasks[0].description, "");
+}
+
+#[test]
+fn notes_and_files_obey_their_limits() {
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut raw: Value = serde_json::from_str(&structured()).unwrap();
+        change(&mut raw);
+        Plan::parse(&raw.to_string(), &cid()).and_then(|plan| plan.validate(&project(), &cid()))
+    };
+    let too_many: Vec<String> = (0..=MAX_NOTES).map(|n| format!("risk {n}")).collect();
+    let broken = [
+        with(&|raw| raw["risks"] = json!(too_many)),
+        with(&|raw| raw["decisions"] = json!(["two\nlines"])),
+        with(&|raw| raw["spec"]["done_criteria"] = json!(["  "])),
+        with(&|raw| raw["tasks"][0]["acceptance"] = json!(["x".repeat(MAX_PLAN_NOTE_CHARS + 1)])),
+        with(&|raw| raw["strategy"] = json!("x".repeat(MAX_STRATEGY_CHARS + 1))),
+    ];
+    for result in broken {
+        assert_eq!(code(result), "validation.invalid_proposal");
+    }
+    // A file is checked as a path: nothing outside the project.
+    assert_eq!(
+        code(with(&|raw| raw["tasks"][0]["files"] = json!(["../secrets"]))),
+        "validation.invalid_objective"
+    );
+    assert_eq!(
+        code(with(&|raw| raw["spec"]["complexity"] = json!("huge"))),
+        "validation.invalid_proposal"
+    );
+    with(&|_| {}).unwrap();
 }
 
 #[test]

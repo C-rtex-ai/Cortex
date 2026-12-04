@@ -6,23 +6,33 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cortex_application::CoreSettings;
+use cortex_application::GitHubPage;
+use cortex_application::Provider;
+use cortex_application::{AccountSettings, CliAccountsView, CoreSettings};
 use cortex_application::{
     Agent, AgentId, AgentRole, AuthorizationDecision, CortexApi, CortexError, CreateAgentRequest,
-    CreateObjectiveRequest, CreateTaskRequest, ExecutionId, InteractionMode, ObjectiveId,
-    PausePolicy, PlanInput, ProjectId, ProposalFilter, ProposalId, SessionId, SkillDecision,
-    SkillId, TaskId, UpdateAgentRequest,
+    CreateObjectiveRequest, CreateTaskRequest, ExecutionId, InstructionChoice, InteractionMode,
+    ObjectiveId, PausePolicy, PlanInput, ProjectId, ProposalFilter, ProposalId, SessionId,
+    SkillDecision, SkillId, TaskId, UpdateAgentRequest,
 };
-use cortex_bootstrap::AppPreferences;
+use cortex_bootstrap::{AppPreferences, OnboardingChange, OnboardingView};
 use serde::Deserialize;
 use tauri::{AppHandle, Runtime, State};
 
+use crate::dto::CliAccountsDto;
+use crate::dto::{FileMatchDto, GroupPostDto, GroupReadDto};
+use cortex_application::{Reference, VoiceClip};
+use crate::dto::{AccountDto, ErrorCategoryDto, RestoredProjectDto, SnapshotDto, UsageDto};
 use crate::dto::{
-    AgentDto, ApprovalDto, ApprovedProposalDto, BehaviorsDto, ConnectedClientDto, ConversationDto,
-    CoreStatusDto, ErrorDto, HooksDto, LocalTokenDto, ObjectiveDto, OutputSliceDto,
-    PendingAuthorizationDto, PreferencesDto, ProcessDto, ProjectDto, ProposalDto, RuntimeDto,
-    RuntimeSetupDto, SettingsDto, SkillsDto, TaskDto, TerminalInfoDto, TerminalSliceDto,
-    WorkspaceSwitchDto, WorkspacesDto,
+    AgentDto, ApprovalDto, ApprovedProposalDto, BehaviorsDto, CollaborationDto, ConnectedClientDto,
+    ConversationDto, CoreStatusDto, ErrorDto, HooksDto, LocalTokenDto, ObjectiveDto,
+    OutputSliceDto, PendingAuthorizationDto, PreferencesDto, ProcessDto, ProjectDto,
+    ProjectInsightsDto, ProposalDto, RuntimeDto, RuntimeSetupDto, SettingsDto, SkillsDto, TaskDto,
+    TerminalInfoDto, TerminalSliceDto, WorkspaceSwitchDto, WorkspacesDto,
+};
+use crate::dto::{
+    BranchListDto, CommitDto, ConnectPromptDto, FileDiffDto, GitHubDto, GitHubLinkDto,
+    ProjectGitHubDto, RepositoryChangesDto, RepositoryListDto,
 };
 use crate::state::CoreState;
 
@@ -163,6 +173,225 @@ pub async fn create_project(
                 .map(|project| ProjectDto::from(&project))
         })
         .await
+}
+
+/// Every pair of Agents that wrote to each other (WIT-58), the latest first.
+#[tauri::command]
+pub async fn list_agent_conversations(
+    state: State<'_, CoreState>,
+) -> Result<Vec<crate::dto::AgentPairDto>, ErrorDto> {
+    state
+        .call(|api| {
+            api.list_agent_conversations()
+                .map(|pairs| pairs.iter().map(crate::dto::AgentPairDto::from).collect())
+        })
+        .await
+}
+
+/// What two Agents wrote to each other, oldest first, whole (WIT-58).
+#[tauri::command]
+pub async fn read_agent_conversation(
+    state: State<'_, CoreState>,
+    agent_id: String,
+    other_agent_id: String,
+) -> Result<Vec<crate::dto::AgentMessageDto>, ErrorDto> {
+    let (a, b) = (
+        AgentId::from_string(agent_id),
+        AgentId::from_string(other_agent_id),
+    );
+    state
+        .call(move |api| {
+            api.read_agent_conversation(&a, &b).map(|messages| {
+                messages
+                    .iter()
+                    .map(crate::dto::AgentMessageDto::from)
+                    .collect()
+            })
+        })
+        .await
+}
+
+/// Every project's code graph (WIT-58, ADR 0057): what Graphify last built
+/// and whether an update waits or runs.
+#[tauri::command]
+pub async fn list_code_graphs(
+    state: State<'_, CoreState>,
+) -> Result<Vec<crate::dto::CodeGraphDto>, ErrorDto> {
+    state
+        .call(|api| {
+            api.list_code_graphs()
+                .map(|graphs| graphs.iter().map(crate::dto::CodeGraphDto::from).collect())
+        })
+        .await
+}
+
+/// Asks for an update of a project's code graph; it runs in the background
+/// and `graph.status_changed` follows it.
+#[tauri::command]
+pub async fn refresh_code_graph(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<crate::dto::CodeGraphDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.refresh_code_graph(&project_id)
+                .map(|view| crate::dto::CodeGraphDto::from(&view))
+        })
+        .await
+}
+
+/// Looks at a project's folder, read-only and inside the limits the answer
+/// carries (session 04, ADR 0039): the repository Git reports, the stack its
+/// manifests name and its instruction files with the user's decisions. Every
+/// call reads the folder again; nothing is indexed in the background.
+/// `project.not_found` for an unknown project; a folder that cannot be read is
+/// an answer (`access`), not an error.
+#[tauri::command]
+pub async fn inspect_project(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<ProjectInsightsDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.inspect_project(&project_id)
+                .map(|insights| ProjectInsightsDto::from(&insights))
+        })
+        .await
+}
+
+/// With `fingerprint` (the one the listing showed) includes the instruction
+/// file, approving that content, which also settles a `changed` file; without
+/// it excludes the file. The file is never touched.
+/// `instruction.changed_since_listed` when the file changed after the listing,
+/// `instruction.unavailable` for one that cannot be reviewed,
+/// `instruction.not_found` for one the folder does not hold.
+#[tauri::command]
+pub async fn set_project_instruction(
+    state: State<'_, CoreState>,
+    project_id: String,
+    path: String,
+    fingerprint: Option<String>,
+) -> Result<(), ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    let choice = fingerprint.map_or(InstructionChoice::Exclude, |fingerprint| {
+        InstructionChoice::Include { fingerprint }
+    });
+    state
+        .call(move |api| api.set_project_instruction(&project_id, &path, choice))
+        .await
+}
+
+/// Forgets a project and what Cortex kept for it; its folder is never touched.
+/// `project.in_use` while an Agent belongs to it, `project.not_found` for an
+/// unknown project.
+#[tauri::command]
+pub async fn remove_project(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<(), ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state.call(move |api| api.remove_project(&project_id)).await
+}
+
+/// A call on the accounts of the CLIs (ADR 0059); every one of them answers
+/// the accounts as they are after it.
+async fn cli_accounts_call(
+    state: &State<'_, CoreState>,
+    run: impl FnOnce(&CortexApi) -> Result<CliAccountsView, CortexError> + Send + 'static,
+) -> Result<CliAccountsDto, ErrorDto> {
+    state
+        .call(move |api| run(api).map(|view| CliAccountsDto::from(&view)))
+        .await
+}
+
+#[tauri::command]
+pub async fn list_cli_accounts(state: State<'_, CoreState>) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, CortexApi::list_accounts).await
+}
+
+/// Adds an account and opens the CLI's own sign-in window for it.
+#[tauri::command]
+pub async fn add_cli_account(
+    state: State<'_, CoreState>,
+    runtime_id: String,
+    label: String,
+) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, move |api| api.add_account(&runtime_id, &label)).await
+}
+
+#[tauri::command]
+pub async fn sign_in_cli_account(
+    state: State<'_, CoreState>,
+    account_id: String,
+) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, move |api| {
+        api.sign_in_account(&account_id)?;
+        api.list_accounts()
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_cli_account(
+    state: State<'_, CoreState>,
+    account_id: String,
+) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, move |api| api.remove_account(&account_id)).await
+}
+
+#[tauri::command]
+pub async fn set_cli_account_enabled(
+    state: State<'_, CoreState>,
+    account_id: String,
+    enabled: bool,
+) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, move |api| {
+        api.set_account_enabled(&account_id, enabled)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn select_cli_account(
+    state: State<'_, CoreState>,
+    account_id: String,
+) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, move |api| api.select_account(&account_id)).await
+}
+
+/// Ties an Agent to one account; `account_id` `null` unties it.
+#[tauri::command]
+pub async fn pin_cli_account(
+    state: State<'_, CoreState>,
+    agent_id: String,
+    account_id: Option<String>,
+) -> Result<CliAccountsDto, ErrorDto> {
+    let agent_id = AgentId::from_string(agent_id);
+    cli_accounts_call(&state, move |api| {
+        api.pin_account(&agent_id, account_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn refresh_cli_accounts(
+    state: State<'_, CoreState>,
+    account_id: Option<String>,
+) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, move |api| {
+        api.refresh_accounts(account_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_cli_account_settings(
+    state: State<'_, CoreState>,
+    settings: AccountSettings,
+) -> Result<CliAccountsDto, ErrorDto> {
+    cli_accounts_call(&state, move |api| api.set_account_settings(settings)).await
 }
 
 /// The registered runtimes; their health is never checked on this call.
@@ -602,10 +831,14 @@ pub async fn send_to_agent(
     state: State<'_, CoreState>,
     agent_id: String,
     input: String,
+    references: Option<Vec<Reference>>,
+    voice: Option<VoiceClip>,
 ) -> Result<(), ErrorDto> {
     let agent_id = AgentId::from_string(agent_id);
     state
-        .call(move |api| api.send_to_agent(&agent_id, &input))
+        .call(move |api| {
+            api.send_to_agent_with_references(&agent_id, &input, references.unwrap_or_default(), voice)
+        })
         .await
 }
 
@@ -839,6 +1072,94 @@ pub async fn list_behaviors(
         .await
 }
 
+/// Turns the behavior `name` on or off; it applies at once.
+/// `behavior.not_found` when `behaviors.json` has none of that name.
+#[tauri::command]
+pub async fn set_behavior_enabled(
+    state: State<'_, CoreState>,
+    name: String,
+    enabled: bool,
+) -> Result<BehaviorsDto, ErrorDto> {
+    state
+        .call(move |api| {
+            api.set_behavior_enabled(&name, enabled)
+                .map(|view| BehaviorsDto::from(&view))
+        })
+        .await
+}
+
+/// Adds `entry` (shaped like an entry of `behaviors.json`) or replaces the
+/// behavior of its name; `behavior.invalid` with the problem when it is not
+/// valid, and nothing is written.
+#[tauri::command]
+pub async fn save_behavior(
+    state: State<'_, CoreState>,
+    entry: serde_json::Value,
+) -> Result<BehaviorsDto, ErrorDto> {
+    state
+        .call(move |api| api.save_behavior(entry).map(|view| BehaviorsDto::from(&view)))
+        .await
+}
+
+/// Removes the behavior `name` from `behaviors.json`.
+#[tauri::command]
+pub async fn remove_behavior(
+    state: State<'_, CoreState>,
+    name: String,
+) -> Result<BehaviorsDto, ErrorDto> {
+    state
+        .call(move |api| api.remove_behavior(&name).map(|view| BehaviorsDto::from(&view)))
+        .await
+}
+
+/// Runs `run` over the CLIs' hook files (the person's global ones and each Project's) on a blocking thread.
+async fn cli_hooks_call<T, F>(state: &State<'_, CoreState>, run: F) -> Result<T, ErrorDto>
+where
+    T: Send + 'static,
+    F: FnOnce(&[crate::cli_hooks::HookFile], &Path) -> Result<T, ErrorDto> + Send + 'static,
+{
+    let data_dir = state.data_dir()?;
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    state
+        .call(move |api| {
+            let projects: Vec<(String, PathBuf)> = api
+                .list_projects()?
+                .iter()
+                .map(|project| (project.name().to_string(), project.root_path().to_path_buf()))
+                .collect();
+            Ok(run(&crate::cli_hooks::hook_files(&home, &projects), &data_dir))
+        })
+        .await?
+}
+
+/// The hooks of the agent CLIs (Claude Code, Codex, Cursor, Gemini), on and off (WIT-61).
+#[tauri::command]
+pub async fn list_cli_hooks(state: State<'_, CoreState>) -> Result<crate::cli_hooks::CliHooksDto, ErrorDto> {
+    cli_hooks_call(&state, |files, data_dir| Ok(crate::cli_hooks::list(files, data_dir))).await
+}
+
+/// Turns a CLI hook off (Cortex keeps its entry) or back on (the entry returns to its file).
+#[tauri::command]
+pub async fn set_cli_hook_enabled(
+    state: State<'_, CoreState>,
+    id: String,
+    enabled: bool,
+) -> Result<crate::cli_hooks::CliHooksDto, ErrorDto> {
+    cli_hooks_call(&state, move |files, data_dir| crate::cli_hooks::set_enabled(files, data_dir, &id, enabled)).await
+}
+
+/// Deletes a CLI hook: from its file when on, from Cortex's keeping when off.
+#[tauri::command]
+pub async fn remove_cli_hook(
+    state: State<'_, CoreState>,
+    id: String,
+) -> Result<crate::cli_hooks::CliHooksDto, ErrorDto> {
+    cli_hooks_call(&state, move |files, data_dir| crate::cli_hooks::remove(files, data_dir, &id)).await
+}
+
 /// With `fingerprint` (the one the listing showed) enables the skill,
 /// approving that version and content, which also settles a `changed` skill;
 /// without it disables the skill. The folder is never touched.
@@ -858,6 +1179,58 @@ pub async fn set_skill_enabled(
     state
         .call(move |api| api.set_skill_enabled(&skill_id, decision))
         .await
+}
+
+/// The collaboration of a project (WIT-22, ADR 0037): whether it is on, why it
+/// cannot work (`problem`), who takes part and how each stands, and the latest
+/// delegations and messages. `project.not_found` for an unknown project.
+#[tauri::command]
+pub async fn get_collaboration(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<CollaborationDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.get_collaboration(&project_id)
+                .map(|view| CollaborationDto::from(&view))
+        })
+        .await
+}
+
+/// Turns the collaboration of a project on or off: the one place a person
+/// decides it. Turning it on checks that the MCP server runs
+/// (`collaboration.mcp_off`) and that the `cortex` command is next to the app
+/// (`collaboration.cli_missing`), and puts the skill on disk. Agents already
+/// running join after a restart; their `standing` says so.
+#[tauri::command]
+pub async fn set_collaboration(
+    state: State<'_, CoreState>,
+    project_id: String,
+    enabled: bool,
+) -> Result<CollaborationDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.set_collaboration(&project_id, enabled)
+                .map(|view| CollaborationDto::from(&view))
+        })
+        .await
+}
+
+/// What each CLI reports about its plan limits (ADR 0042), from the
+/// monitor's cache. Never waits for a CLI: one whose cache ran out is read in
+/// the background, so poll to see the result. A CLI with no data says why;
+/// nothing is estimated.
+#[tauri::command]
+pub async fn usage_snapshot(state: State<'_, CoreState>) -> Result<UsageDto, ErrorDto> {
+    state.usage(false)
+}
+
+/// Reads every CLI's usage again, in the background (the Refresh button).
+#[tauri::command]
+pub async fn refresh_usage(state: State<'_, CoreState>) -> Result<UsageDto, ErrorDto> {
+    state.usage(true)
 }
 
 /// The Runtimes screen (ADR 0015): each runtime's CLI (found, version,
@@ -903,6 +1276,52 @@ pub async fn finish_runtime_setup(state: State<'_, CoreState>) -> Result<(), Err
     state.call(CortexApi::finish_runtime_setup).await
 }
 
+/// Ponytail on this machine (WIT-59, ADR 0058): per runtime, the ledger and
+/// the mode, read from files; the Ponytail page asks every few seconds.
+#[tauri::command]
+pub async fn ponytail_status(
+    state: State<'_, CoreState>,
+) -> Result<cortex_application::PonytailView, ErrorDto> {
+    state.call(CortexApi::ponytail_status).await
+}
+
+/// Installs or updates Ponytail for the runtimes, with their own CLIs, as
+/// the install job.
+#[tauri::command]
+pub async fn install_ponytail(
+    state: State<'_, CoreState>,
+    runtime_ids: Vec<String>,
+) -> Result<(), ErrorDto> {
+    state
+        .call(move |api| api.install_ponytail(&runtime_ids))
+        .await
+}
+
+/// The Obscura browser and its sessions (WIT-59, ADR 0058).
+#[tauri::command]
+pub async fn browser_view(
+    state: State<'_, CoreState>,
+) -> Result<cortex_application::BrowserView, ErrorDto> {
+    state.call(CortexApi::browser_view).await
+}
+
+/// Downloads the pinned Obscura archive and installs it, as the install job.
+#[tauri::command]
+pub async fn install_browser(state: State<'_, CoreState>) -> Result<(), ErrorDto> {
+    state.call(CortexApi::install_browser).await
+}
+
+/// Ends a browser session and its process tree.
+#[tauri::command]
+pub async fn close_browser_session(
+    state: State<'_, CoreState>,
+    session_id: String,
+) -> Result<(), ErrorDto> {
+    state
+        .call(move |api| api.close_browser_session(&session_id))
+        .await
+}
+
 /// The settings the Core reads (S13.1, ADR 0030).
 #[tauri::command]
 pub async fn get_settings(state: State<'_, CoreState>) -> Result<SettingsDto, ErrorDto> {
@@ -942,6 +1361,44 @@ pub async fn list_approvals(state: State<'_, CoreState>) -> Result<Vec<ApprovalD
         .await
 }
 
+/// The latest snapshot of each project that has one (ADR 0043).
+#[tauri::command]
+pub async fn list_snapshots(state: State<'_, CoreState>) -> Result<Vec<SnapshotDto>, ErrorDto> {
+    state
+        .call(|api| {
+            api.list_snapshots()
+                .map(|views| views.iter().map(SnapshotDto::from).collect())
+        })
+        .await
+}
+
+/// Puts every project back as its latest snapshot had it; the state it had is
+/// snapshotted first, so another call undoes it.
+#[tauri::command]
+pub async fn restore_snapshots(
+    state: State<'_, CoreState>,
+) -> Result<Vec<RestoredProjectDto>, ErrorDto> {
+    state
+        .call(|api| {
+            api.restore_snapshots()
+                .map(|restored| restored.iter().map(RestoredProjectDto::from).collect())
+        })
+        .await
+}
+
+/// Whether YOLO is on (ADR 0043): it is never saved, so it is off after a start.
+#[tauri::command]
+pub async fn get_yolo(state: State<'_, CoreState>) -> Result<bool, ErrorDto> {
+    state.call(|api| Ok(api.yolo())).await
+}
+
+/// Turns YOLO on or off: every permission request of a Worker is allowed at
+/// once, and what waits is allowed when it is turned on.
+#[tauri::command]
+pub async fn set_yolo(state: State<'_, CoreState>, enabled: bool) -> Result<bool, ErrorDto> {
+    state.call(move |api| api.set_yolo(enabled)).await
+}
+
 /// The user allows or denies a waiting request.
 #[tauri::command]
 pub async fn decide_approval(
@@ -969,7 +1426,14 @@ pub async fn store_beta_access_token(
     state: State<'_, CoreState>,
     token: String,
 ) -> Result<(), ErrorDto> {
-    state.store_beta_access_token(token.trim())
+    let state = state.inner().clone();
+    let token = token.trim().to_owned();
+    // The beta service is asked over the network: off the window's thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        state.activate_beta(&token, cortex_bootstrap::verify_beta_access_token)
+    })
+    .await
+    .map_err(|error| ErrorDto::task_failed(&error))?
 }
 
 /// Set by the first question of a launch. Every later question, from a Core switch or a window reload within the same
@@ -993,6 +1457,238 @@ pub async fn record_feedback_submitted(state: State<'_, CoreState>) -> Result<()
 /// `decide` runs on the first call only; every later call answers false without deciding.
 fn ask_once(asked: &AtomicBool, decide: impl FnOnce() -> bool) -> bool {
     !asked.swap(true, Ordering::SeqCst) && decide()
+}
+
+/// The person's account (WIT-32): signed in or not, renewing the session when due. Signing in is optional.
+#[tauri::command]
+pub async fn account_status(state: State<'_, CoreState>) -> Result<AccountDto, ErrorDto> {
+    state.account_status().await
+}
+
+/// The signed-in person's picture as a `data:` URI, or null when signed out, when there is none or when it cannot be
+/// fetched. The window never gets the picture's address.
+#[tauri::command]
+pub async fn account_avatar(state: State<'_, CoreState>) -> Result<Option<String>, ErrorDto> {
+    state.account_avatar().await
+}
+
+/// Signs in with `provider` (`google` or `github`) in the browser; returns once the person finishes there.
+#[tauri::command]
+pub async fn sign_in(
+    state: State<'_, CoreState>,
+    provider: String,
+) -> Result<AccountDto, ErrorDto> {
+    state.sign_in(known_provider(&provider)?).await
+}
+
+/// Cancels the sign-in or link waiting for the browser; `false` when none was.
+#[tauri::command]
+pub async fn cancel_sign_in(state: State<'_, CoreState>) -> Result<bool, ErrorDto> {
+    Ok(state.cancel_sign_in())
+}
+
+/// Adds `provider` as another way to sign in to the same account.
+#[tauri::command]
+pub async fn link_identity(
+    state: State<'_, CoreState>,
+    provider: String,
+) -> Result<AccountDto, ErrorDto> {
+    state.link_identity(known_provider(&provider)?).await
+}
+
+/// Removes a sign-in method; `identityId` in the window.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn unlink_identity(
+    state: State<'_, CoreState>,
+    identity_id: String,
+) -> Result<AccountDto, ErrorDto> {
+    state.unlink_identity(identity_id).await
+}
+
+/// Signs out of the account; projects and Agents are not touched.
+#[tauri::command]
+pub async fn sign_out(state: State<'_, CoreState>) -> Result<AccountDto, ErrorDto> {
+    state.sign_out().await
+}
+
+/// The sign-in provider the window named, or a user error for any other name.
+fn known_provider(name: &str) -> Result<Provider, ErrorDto> {
+    Provider::parse(name).ok_or_else(|| ErrorDto {
+        code: "auth.unknown_provider",
+        category: ErrorCategoryDto::User,
+        message: "Cortex signs in only with Google or GitHub.".to_owned(),
+        remediation: Some("Choose Google or GitHub.".to_owned()),
+        causes: Vec::new(),
+        correlation_id: String::new(),
+    })
+}
+
+// ------------------------------------------------------------ github --
+// Session 06, ADR 0041. The GitHub connection is its own authorization, never given by signing in: nothing here
+// asks GitHub anything until the person starts a connection, and nothing writes to GitHub. No command returns a
+// token, a device code or a diff to anything but the window.
+
+/// Whether Cortex is connected to GitHub repositories, as whom and with which permission. Asks GitHub nothing.
+#[tauri::command]
+pub async fn github_status(state: State<'_, CoreState>) -> Result<GitHubDto, ErrorDto> {
+    state.github_status().await
+}
+
+/// Starts a connection: asks GitHub for a code and opens its page. Returns the code the person types there;
+/// nothing is kept until `github_finish_connect` ends. `github.not_configured` in a build without a GitHub App.
+#[tauri::command]
+pub async fn github_begin_connect(
+    state: State<'_, CoreState>,
+) -> Result<ConnectPromptDto, ErrorDto> {
+    state.github_begin_connect().await
+}
+
+/// Waits for the person to enter the code at GitHub (up to the code's life), then keeps the authorization sealed.
+#[tauri::command]
+pub async fn github_finish_connect(state: State<'_, CoreState>) -> Result<GitHubDto, ErrorDto> {
+    state.github_finish_connect().await
+}
+
+/// Cancels the connection waiting for the person; `false` when none was.
+#[tauri::command]
+pub async fn github_cancel(state: State<'_, CoreState>) -> Result<bool, ErrorDto> {
+    Ok(state.github_cancel())
+}
+
+/// Forgets the authorization here. Checkouts, projects, links and the account are not touched; the person revokes
+/// it at GitHub (`revokeUrl` of the answer).
+#[tauri::command]
+pub async fn github_disconnect(state: State<'_, CoreState>) -> Result<GitHubDto, ErrorDto> {
+    state.github_disconnect().await
+}
+
+/// Opens a page of GitHub by name (`install`: choose which repositories the App may see; `revoke`: revoke the
+/// authorization), never an address the window chose.
+#[tauri::command]
+pub async fn github_open_page(state: State<'_, CoreState>, page: String) -> Result<(), ErrorDto> {
+    let page = match page.as_str() {
+        "install" => GitHubPage::Install,
+        "revoke" => GitHubPage::Revoke,
+        _ => {
+            return Err(ErrorDto {
+                code: "github.unknown_page",
+                category: ErrorCategoryDto::User,
+                message: "Cortex opens only the GitHub pages it names.".to_owned(),
+                remediation: None,
+                causes: Vec::new(),
+                correlation_id: String::new(),
+            });
+        }
+    };
+    state.github_open_page(page).await
+}
+
+/// The repositories the GitHub App can reach for the person, from every installation it holds, bounded.
+#[tauri::command]
+pub async fn github_repositories(
+    state: State<'_, CoreState>,
+) -> Result<RepositoryListDto, ErrorDto> {
+    state.github_repositories().await
+}
+
+/// The branches of `fullName` (`owner/name`) on GitHub, bounded.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn github_branches(
+    state: State<'_, CoreState>,
+    full_name: String,
+) -> Result<BranchListDto, ErrorDto> {
+    state.github_branches(full_name).await
+}
+
+/// The repository and branch a project follows on GitHub, with what Git says locally and what GitHub says about
+/// the remote branch; each source reports its own failure. Without a link or a connection GitHub is not asked.
+#[tauri::command]
+pub async fn project_github(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<ProjectGitHubDto, ErrorDto> {
+    state
+        .project_github(ProjectId::from_string(project_id))
+        .await
+}
+
+/// Makes the project follow `branch` of `fullName`. Accepted only when a remote of the project's folder points to
+/// that repository (`github.remote_mismatch`); nothing is cloned, fetched or changed in the folder.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn set_project_github_link(
+    state: State<'_, CoreState>,
+    project_id: String,
+    repository_id: u64,
+    full_name: String,
+    branch: String,
+) -> Result<GitHubLinkDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.set_github_link(&project_id, repository_id, &full_name, &branch)
+                .map(|link| GitHubLinkDto::from(&link))
+        })
+        .await
+}
+
+/// Stops following a GitHub repository; the folder and the connection are untouched.
+#[tauri::command]
+pub async fn clear_project_github_link(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<(), ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| api.clear_github_link(&project_id))
+        .await
+}
+
+/// The working tree of the project's own Git repository: what differs from `HEAD`, staged, unstaged and untracked.
+/// From Git only; read-only.
+#[tauri::command]
+pub async fn repository_changes(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<RepositoryChangesDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.repository_changes(&project_id)
+                .map(|changes| RepositoryChangesDto::from(&changes))
+        })
+        .await
+}
+
+/// The latest commits of the project's repository, newest first, bounded.
+#[tauri::command]
+pub async fn repository_history(
+    state: State<'_, CoreState>,
+    project_id: String,
+) -> Result<Vec<CommitDto>, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.repository_history(&project_id)
+                .map(|commits| commits.iter().map(CommitDto::from).collect())
+        })
+        .await
+}
+
+/// The diff of one changed file against `HEAD`, bounded, with secret-shaped values masked. For the window only: it
+/// is not stored, logged or sent to an Agent. `repository.path_not_changed` for a path that is not in the changes.
+#[tauri::command]
+pub async fn repository_diff(
+    state: State<'_, CoreState>,
+    project_id: String,
+    path: String,
+) -> Result<FileDiffDto, ErrorDto> {
+    let project_id = ProjectId::from_string(project_id);
+    state
+        .call(move |api| {
+            api.repository_diff(&project_id, &path)
+                .map(|diff| FileDiffDto::from(&diff))
+        })
+        .await
 }
 
 /// The desktop's per-user preferences (S13.1).
@@ -1038,6 +1734,21 @@ pub async fn update_preferences(
     )
 }
 
+/// The progress of the getting-started guide and the answers of its interview (WIT-28).
+#[tauri::command]
+pub async fn get_onboarding(state: State<'_, CoreState>) -> Result<OnboardingView, ErrorDto> {
+    state.onboarding()
+}
+
+/// One step through the guide: an answer, a skip, a finished part. Returns the progress after it.
+#[tauri::command]
+pub async fn update_onboarding(
+    state: State<'_, CoreState>,
+    change: OnboardingChange,
+) -> Result<OnboardingView, ErrorDto> {
+    state.update_onboarding(&change)
+}
+
 /// Opens the logs folder of the workspace that runs in Explorer.
 #[tauri::command]
 pub async fn open_logs_folder(state: State<'_, CoreState>) -> Result<(), ErrorDto> {
@@ -1053,6 +1764,38 @@ pub async fn open_logs_folder(state: State<'_, CoreState>) -> Result<(), ErrorDt
         .ok_or_else(|| not_opened("no workspace runs".to_owned()))?;
     std::process::Command::new("explorer.exe")
         .arg(&folder)
+        .spawn()
+        .map(drop)
+        .map_err(|error| not_opened(error.to_string()))
+}
+
+/// The links the Apps screen may open: the Cortex-Edit release assets and the signed installer links of the beta bucket.
+const DOWNLOAD_PREFIXES: &[&str] = &[
+    "https://github.com/C-rtex-ai/Cortex-Edit/releases/",
+    "https://eooxtbkemotkrgvalman.supabase.co/storage/v1/object/sign/beta-installers/",
+];
+
+fn is_download_link(url: &str) -> bool {
+    DOWNLOAD_PREFIXES.iter().any(|prefix| url.starts_with(prefix))
+}
+
+/// Opens an app installer link in the default browser, which downloads it. Only the links of DOWNLOAD_PREFIXES open.
+#[tauri::command]
+pub async fn open_download_url(url: String) -> Result<(), ErrorDto> {
+    let not_opened = |reason: String| {
+        ErrorDto::system(
+            "downloads.not_opened",
+            format!("The download could not be opened: {reason}"),
+            "Open the link in a browser yourself.",
+        )
+    };
+    if !is_download_link(&url) {
+        return Err(not_opened("the link is not an app download".to_owned()));
+    }
+    // rundll32 takes the link as one argument, so the `&` of a signed link is not read by a shell.
+    std::process::Command::new("rundll32.exe")
+        .arg("url.dll,FileProtocolHandler")
+        .arg(&url)
         .spawn()
         .map(drop)
         .map_err(|error| not_opened(error.to_string()))
@@ -1257,8 +2000,11 @@ mod tests {
             Some(json!({
                 "schema_version": 1,
                 "runtimes": {
+                    "antigravity": {"executable": missing("agy.exe")},
                     "claude-code": {"executable": missing("claude.exe")},
                     "codex": {"executable": missing("codex.exe")},
+                    "cursor": {"executable": missing("node.exe")},
+                    "kilo": {"executable": missing("kilo.exe")},
                     "opencode": {"executable": missing("opencode.exe")}
                 }
             }))
@@ -1298,8 +2044,9 @@ mod tests {
                 (
                     item["runtime_id"].as_str().unwrap(),
                     item["status"].as_str().unwrap(),
-                    item["install"]["method"].as_str().unwrap(),
-                    item["sign_in_command"].as_str().unwrap(),
+                    // Cursor declares no setup (ADR 0049): no install, no sign-in check.
+                    item["install"]["method"].as_str().unwrap_or("-"),
+                    item["sign_in_command"].as_str().unwrap_or("-"),
                     item["can_install"].as_bool().unwrap(),
                 )
             })
@@ -1307,6 +2054,13 @@ mod tests {
         assert_eq!(
             rows,
             [
+                (
+                    "antigravity",
+                    "unavailable",
+                    "vendor_installer",
+                    "agy",
+                    false
+                ),
                 (
                     "claude-code",
                     "unavailable",
@@ -1321,6 +2075,8 @@ mod tests {
                     "codex login",
                     false
                 ),
+                ("cursor", "not_installed", "-", "-", false),
+                ("kilo", "unavailable", "npm", "kilo auth login", false),
                 (
                     "opencode",
                     "unavailable",
@@ -1330,24 +2086,34 @@ mod tests {
                 ),
             ]
         );
+        // The order is the runtime ids': pick the rows by id.
+        let row = |id: &str| {
+            json["runtimes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["runtime_id"] == id)
+                .unwrap()
+                .clone()
+        };
         assert_eq!(
-            json["runtimes"][0]["install"]["source"],
+            row("claude-code")["install"]["source"],
             "winget package Anthropic.ClaudeCode"
         );
         assert!(
-            json["runtimes"][0]["message"]
+            row("claude-code")["message"]
                 .as_str()
                 .unwrap()
                 .contains("does not exist")
         );
         assert!(
-            json["runtimes"][0]["remediation"]
+            row("claude-code")["remediation"]
                 .as_str()
                 .unwrap()
                 .contains("Fix or remove `runtimes.claude-code.executable`")
         );
-        assert_eq!(json["runtimes"][2]["sign_in_required"], false);
-        assert!(json["runtimes"][0]["task"].is_null());
+        assert_eq!(row("opencode")["sign_in_required"], false);
+        assert!(row("claude-code")["task"].is_null());
 
         block_on(finish_runtime_setup(harness.state())).unwrap();
         assert!(!block_on(runtime_setup(harness.state())).unwrap().first_run);
@@ -1372,6 +2138,37 @@ mod tests {
     }
 
     #[test]
+    fn the_accounts_of_a_core_without_a_home_are_empty_and_unknown_ids_are_refused() {
+        let harness = Harness::start();
+
+        let accounts = block_on(list_cli_accounts(harness.state())).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&accounts).unwrap(),
+            serde_json::json!({
+                "settings": {
+                    "auto_switch": true,
+                    "threshold_pct": 90.0,
+                    "hysteresis_pct": 10.0,
+                    "cooldown_seconds": 300,
+                    "strategy": "best",
+                },
+                "runtimes": [],
+                "accounts": [],
+            })
+        );
+        let error = block_on(select_cli_account(harness.state(), "nope".to_owned())).unwrap_err();
+        assert_eq!(error.code, "accounts.not_found");
+        let error = block_on(add_cli_account(
+            harness.state(),
+            "claude-code".to_owned(),
+            "Work".to_owned(),
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, "accounts.unsupported_runtime");
+    }
+
+    #[test]
     fn list_runtimes_names_every_production_runtime_as_its_adapter_declares() {
         let harness = Harness::start();
 
@@ -1385,20 +2182,33 @@ mod tests {
         assert_eq!(
             names,
             [
+                ("antigravity", "Antigravity"),
                 ("claude-code", "Claude Code"),
                 ("codex", "Codex"),
+                ("cursor", "Cursor"),
+                ("kilo", "Kilo"),
                 ("opencode", "OpenCode")
             ]
         );
+        // The order is the runtime ids': pick the entries by id.
+        let entry = |id: &str| {
+            json.as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["runtime_id"] == id)
+                .unwrap()
+                .clone()
+        };
         assert_eq!(
-            json[0]["model_hint"],
+            entry("claude-code")["model_hint"],
             "Model name or alias passed to Claude Code, e.g. sonnet"
         );
         assert!(
-            ["unknown", "available", "unavailable"].contains(&json[0]["health"].as_str().unwrap())
+            ["unknown", "available", "unavailable"]
+                .contains(&entry("claude-code")["health"].as_str().unwrap())
         );
         assert!(
-            json[1]["capabilities"]
+            entry("codex")["capabilities"]
                 .as_array()
                 .unwrap()
                 .contains(&serde_json::json!("interrupt"))
@@ -2399,8 +3209,9 @@ mod tests {
         assert_eq!(unknown.unwrap_err().code, "agent.not_found");
     }
 
-    /// Every runtime Cortex ships declares the interactive terminal (ADR 0006),
-    /// so the host offers the mode for each, at creation and on update. The
+    /// Every runtime Cortex ships but Kilo, Cursor and Antigravity (ADR 0048 to 0050) declares the interactive
+    /// terminal (ADR 0006), so the host offers the mode for each, at creation
+    /// and on update. The
     /// Core's refusal on a runtime without one is tested in the application
     /// crate, where a runtime without the capability can be registered.
     #[test]
@@ -2608,8 +3419,9 @@ mod tests {
                 "startup_error": null,
                 "data_dir": data_dir,
                 "data_dir_display": format!("~{}Cortex Data", std::path::MAIN_SEPARATOR),
-                // The Harness turns the MCP server off.
+                // The Harness turns the MCP server off: nothing to report about it.
                 "mcp": null,
+                "mcp_notice": null,
             })
         );
 
@@ -3127,7 +3939,8 @@ mod tests {
         assert_eq!(listed.skills.len(), 1, "{listed:?}");
         let skill = &listed.skills[0];
         assert_eq!(skill.skill_id, "global/review");
-        assert_eq!(skill.state, "disabled");
+        // Skills are on by default (WIT-61).
+        assert_eq!(skill.state, "enabled");
         assert_eq!(skill.approved_version, None);
         assert_eq!(
             (skill.scope.kind, skill.scope.target.as_deref()),
@@ -3202,6 +4015,115 @@ mod tests {
         assert_eq!(no_agent.code, "agent.not_found");
     }
 
+    #[test]
+    fn a_project_is_inspected_reviewed_and_removed_through_the_commands() {
+        let harness = Harness::start();
+        let dir = harness.project_dir();
+        std::fs::write(dir.join("AGENTS.md"), "# Rules\n- run the tests\n").unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        std::fs::write(
+            dir.join(".env"),
+            "TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+        )
+        .unwrap();
+        let project = new_project(&harness);
+        let id = || project.project_id.clone();
+
+        let first = block_on(inspect_project(harness.state(), id())).unwrap();
+
+        let shown = serde_json::to_value(&first).unwrap();
+        assert_eq!(shown["project"]["project_id"], project.project_id);
+        assert_eq!(shown["access"], "readable");
+        assert_eq!(shown["access_reason"], Value::Null);
+        assert_eq!(shown["stack"][0]["name"], "Rust");
+        assert_eq!(shown["stack"][0]["kind"], "language");
+        assert_eq!(shown["stack"][0]["evidence"], json!(["Cargo.toml"]));
+        let file = &shown["instructions"][0];
+        assert_eq!(file["path"], "AGENTS.md");
+        assert_eq!(file["state"], "pending");
+        assert_eq!(file["folder"], "");
+        assert_eq!(file["preview"], "# Rules\n- run the tests\n");
+        assert_eq!(file["problem"], Value::Null);
+        assert_eq!(shown["instructions"].as_array().unwrap().len(), 1);
+        assert_eq!(shown["limits"]["instruction_kib"], 32);
+        assert_eq!(shown["agents"], 0);
+        assert!(!shown.to_string().contains("ghp_abc"), "{shown}");
+        let fingerprint = first.instructions[0].fingerprint.clone();
+
+        block_on(set_project_instruction(
+            harness.state(),
+            id(),
+            "AGENTS.md".to_owned(),
+            Some(fingerprint.clone()),
+        ))
+        .unwrap();
+        let included = block_on(inspect_project(harness.state(), id())).unwrap();
+        assert_eq!(included.instructions[0].state, "included");
+        let stale = block_on(set_project_instruction(
+            harness.state(),
+            id(),
+            "AGENTS.md".to_owned(),
+            Some("stale".to_owned()),
+        ))
+        .unwrap_err();
+        assert_eq!(stale.code, "instruction.changed_since_listed");
+        block_on(set_project_instruction(
+            harness.state(),
+            id(),
+            "AGENTS.md".to_owned(),
+            None,
+        ))
+        .unwrap();
+        let excluded = block_on(inspect_project(harness.state(), id())).unwrap();
+        assert_eq!(excluded.instructions[0].state, "excluded");
+        let missing = block_on(set_project_instruction(
+            harness.state(),
+            id(),
+            "docs/AGENTS.md".to_owned(),
+            None,
+        ))
+        .unwrap_err();
+        assert_eq!(missing.code, "instruction.not_found");
+
+        let agent = new_agent(&harness, &project, "claude-code", &[]).unwrap();
+        let in_use = block_on(remove_project(harness.state(), id())).unwrap_err();
+        assert_eq!(in_use.code, "project.in_use");
+        assert_eq!(
+            block_on(inspect_project(harness.state(), id()))
+                .unwrap()
+                .agents,
+            1
+        );
+        block_on(remove_agent(harness.state(), agent.agent_id.clone())).unwrap();
+        block_on(remove_project(harness.state(), id())).unwrap();
+
+        assert!(block_on(list_projects(harness.state())).unwrap().is_empty());
+        assert!(
+            dir.join("AGENTS.md").is_file(),
+            "the folder is never touched"
+        );
+        let gone = block_on(inspect_project(harness.state(), id())).unwrap_err();
+        assert_eq!(gone.code, "project.not_found");
+    }
+
+    #[test]
+    fn a_folder_that_vanished_is_an_answer_and_the_repository_has_a_state() {
+        let harness = Harness::start();
+        let dir = harness.project_dir();
+        let project = new_project(&harness);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let insights =
+            block_on(inspect_project(harness.state(), project.project_id.clone())).unwrap();
+
+        let shown = serde_json::to_value(&insights).unwrap();
+        assert_eq!(shown["access"], "missing");
+        assert_eq!(shown["repository"]["state"], "none");
+        assert_eq!(shown["repository"]["changes"], Value::Null);
+        assert_eq!(shown["instructions"], json!([]));
+        assert_eq!(shown["stack"], json!([]));
+    }
+
     /// A Core that did not start (here: the data directory is taken by
     /// another instance) still lets the window open and say why.
     #[test]
@@ -3213,7 +4135,7 @@ mod tests {
         .err()
         .expect("a second instance cannot take the data directory");
         let app = tauri::test::mock_app();
-        app.manage(CoreState::unavailable(&startup_error));
+        app.manage(CoreState::unavailable(&startup_error, None));
         let state = || app.state::<CoreState>();
 
         let status = block_on(core_status(state())).unwrap();
@@ -3256,7 +4178,7 @@ mod tests {
             .map(drop),
             block_on(cancel_task(state(), "t".to_owned())).map(drop),
             block_on(cancel_objective(state(), "o".to_owned())).map(drop),
-            block_on(send_to_agent(state(), "a".to_owned(), "hi".to_owned())),
+            block_on(send_to_agent(state(), "a".to_owned(), "hi".to_owned(), None, None)),
             block_on(agent_output(state(), "a".to_owned(), None)).map(drop),
             block_on(agent_terminal(state(), "a".to_owned())).map(drop),
             block_on(read_terminal(state(), "a".to_owned(), "s".to_owned(), None)).map(drop),
@@ -3288,6 +4210,14 @@ mod tests {
             block_on(reveal_local_token(state())).map(drop),
             block_on(list_skills(state(), None)).map(drop),
             block_on(set_skill_enabled(state(), "global/s".to_owned(), None)),
+            block_on(inspect_project(state(), "p".to_owned())).map(drop),
+            block_on(set_project_instruction(
+                state(),
+                "p".to_owned(),
+                "AGENTS.md".to_owned(),
+                None,
+            )),
+            block_on(remove_project(state(), "p".to_owned())),
         ];
         for rejection in rejections {
             let error = rejection.unwrap_err();
@@ -3388,7 +4318,7 @@ mod tests {
         assert_eq!(switched.status.phase, Some("READY"));
         assert_eq!(
             switched.status.data_dir.as_deref(),
-            second.to_str(),
+            second.join(".cortex").to_str(),
             "the status names the new workspace"
         );
         assert!(agent_ids(&harness).is_empty());
@@ -3415,8 +4345,11 @@ mod tests {
     #[test]
     fn a_refused_switch_leaves_the_core_as_it_was() {
         let harness = Harness::start();
+        // The `.cortex` folder of a project holds other content: no workspace.
         let project_dir = harness.project_dir();
-        std::fs::write(project_dir.join("README.md"), "# Demo").unwrap();
+        let cortex_dir = project_dir.join(".cortex");
+        std::fs::create_dir_all(&cortex_dir).unwrap();
+        std::fs::write(cortex_dir.join("README.md"), "# Demo").unwrap();
 
         let error = switch(&harness, &project_dir).unwrap_err();
         assert_eq!(error.code, "workspace.not_a_workspace");
@@ -3424,7 +4357,7 @@ mod tests {
         let status = harness.state().status();
         assert_eq!(status.phase, Some("READY"));
         assert_eq!(status.data_dir.as_deref(), harness.data_dir().to_str());
-        assert!(!project_dir.join("config.json").exists());
+        assert!(!cortex_dir.join("config.json").exists());
     }
 
     #[test]
@@ -3435,8 +4368,8 @@ mod tests {
 
         harness.state().shutdown().unwrap();
         assert_eq!(harness.state().status().phase, Some("STOPPED"));
-        for data_dir in [harness.data_dir(), second] {
-            let core = cortex_bootstrap::start(BootOptions {
+        for data_dir in [harness.data_dir(), second.join(".cortex")] {
+            let core = cortex_bootstrap::start_isolated(BootOptions {
                 data_dir: Some(data_dir),
             })
             .expect("the workspace is free");
@@ -3459,7 +4392,7 @@ mod tests {
                 "automatic_decisions": false,
                 "default_model": "sonnet",
                 // Claude Code is the runtime that switches models.
-                "models": ["sonnet", "opus", "haiku"],
+                "models": ["sonnet", "opus", "haiku", "fable"],
                 "router": {
                     "name": null,
                     "state": "not_configured",
@@ -3531,7 +4464,18 @@ mod tests {
         assert_eq!(harness.state().beta_access_token().unwrap(), None);
 
         let code = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
-        harness.state().store_beta_access_token(code).unwrap();
+        // QA S-01: a code the beta service refuses is not kept.
+        let refused = harness.state().activate_beta(code, |_| {
+            Err(CortexError::new(
+                "beta.code_rejected",
+                cortex_application::ErrorCategory::User,
+                "refused",
+                &cortex_bootstrap::new_correlation_id(),
+            ))
+        });
+        assert_eq!(refused.unwrap_err().code, "beta.code_rejected");
+        assert_eq!(harness.state().beta_access_token().unwrap(), None);
+        harness.state().activate_beta(code, |_| Ok(())).unwrap();
         assert_eq!(
             harness.state().beta_access_token().unwrap().as_deref(),
             Some(code)
@@ -3546,6 +4490,21 @@ mod tests {
             "connect-src ipc: http://ipc.localhost https://eooxtbkemotkrgvalman.supabase.co\""
         ));
         assert!(!config.contains("connect-src *"));
+    }
+
+    /// The profile picture reaches the page as a `data:` URI fetched by Rust, so no avatar host is allowed.
+    #[test]
+    fn the_content_policy_allows_data_images_and_no_avatar_host() {
+        let config = include_str!("../tauri.conf.json");
+        let img_src = config
+            .split("img-src")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .unwrap();
+        assert!(img_src.split_whitespace().any(|source| source == "data:"));
+        for host in ["googleusercontent", "githubusercontent"] {
+            assert!(!config.contains(host), "{host}");
+        }
     }
 
     #[test]
@@ -3587,6 +4546,35 @@ mod tests {
             !harness.state().feedback_invitation_due(),
             "a confirmed submission survives a settings save"
         );
+    }
+
+    /// The progress of the getting-started guide (WIT-28): a step is kept and read back through the commands, and an
+    /// answer outside the closed vocabulary is refused with the Core's code.
+    #[test]
+    fn the_guide_progress_is_kept_through_the_commands_and_a_foreign_answer_is_refused() {
+        let harness = Harness::start();
+        let change = |value: serde_json::Value| -> OnboardingChange {
+            serde_json::from_value(value).unwrap()
+        };
+
+        let fresh = block_on(get_onboarding(harness.state())).unwrap();
+        assert!(!fresh.started && fresh.remembered);
+
+        let saved = block_on(update_onboarding(
+            harness.state(),
+            change(json!({"kind": "answer", "question": "work_style", "values": ["console"]})),
+        ))
+        .unwrap();
+        assert!(saved.started);
+        let again = block_on(get_onboarding(harness.state())).unwrap();
+        assert_eq!(again, saved, "what was kept is what is read back");
+
+        let error = block_on(update_onboarding(
+            harness.state(),
+            change(json!({"kind": "answer", "question": "work_style", "values": ["vim"]})),
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, "onboarding.invalid_answer");
     }
 
     /// The per-user preferences (S13.1): kept beside the workspace history,
@@ -3675,4 +4663,260 @@ mod tests {
         .unwrap();
         assert_eq!((narrow.card_width, narrow.card_height), (280, 300));
     }
+
+    /// Without a saved session the account is signed out, found without reaching the account service, and a
+    /// provider other than Google or GitHub is refused before any browser opens.
+    #[test]
+    fn the_account_is_signed_out_without_a_session_and_an_unknown_provider_is_refused() {
+        let harness = Harness::start();
+
+        let account = block_on(account_status(harness.state())).unwrap();
+        assert_eq!(
+            serde_json::to_value(&account).unwrap(),
+            json!({
+                "state": "signed_out",
+                "remembered": false,
+                "expired": false,
+                "profile": null,
+            })
+        );
+
+        let error = block_on(sign_in(harness.state(), "gitlab".to_owned())).unwrap_err();
+        assert_eq!(error.code, "auth.unknown_provider");
+        assert_eq!(error.category, ErrorCategoryDto::User);
+        let error = block_on(link_identity(harness.state(), "Google ".to_owned())).unwrap_err();
+        assert_eq!(error.code, "auth.unknown_provider");
+        assert!(!block_on(cancel_sign_in(harness.state())).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod download_link_tests {
+    use super::is_download_link;
+
+    #[test]
+    fn only_the_app_download_links_open() {
+        assert!(is_download_link("https://github.com/C-rtex-ai/Cortex-Edit/releases/download/Installers/Cortex-Edit.Setup.0.1.0.exe"));
+        assert!(is_download_link("https://eooxtbkemotkrgvalman.supabase.co/storage/v1/object/sign/beta-installers/mycortex_0.1.0_x64-setup.exe?token=t&download=x.exe"));
+        assert!(!is_download_link("https://github.com/C-rtex-ai/Cortex-Core"));
+        assert!(!is_download_link("https://eooxtbkemotkrgvalman.supabase.co/storage/v1/object/public/beta-installers/x.exe"));
+        assert!(!is_download_link("file:///C:/Windows/System32/calc.exe"));
+    }
+}
+
+#[cfg(test)]
+mod github_tests {
+    use std::process::Command;
+
+    use serde_json::{Value, json};
+    use tauri::async_runtime::block_on;
+
+    use super::*;
+    use crate::dto::ErrorCategoryDto;
+    use crate::test_support::Harness;
+
+    fn json_of<T: serde::Serialize>(value: &T) -> Value {
+        serde_json::to_value(value).unwrap()
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> bool {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@localhost"])
+            .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+            .args(args)
+            .output()
+            .is_ok_and(|output| output.status.success())
+    }
+
+    fn new_project(harness: &Harness) -> ProjectDto {
+        let request = NewProject {
+            name: "Demo".to_owned(),
+            root_path: harness.project_dir().to_string_lossy().into_owned(),
+        };
+        block_on(create_project(harness.state(), request)).unwrap()
+    }
+
+    /// GitHub is its own authorization, opt-in, with a fixed read-only consent; the account does not carry it.
+    #[test]
+    fn github_is_off_until_connected_and_a_build_without_an_app_says_so() {
+        let harness = Harness::start();
+
+        assert_eq!(
+            json_of(&block_on(github_status(harness.state())).unwrap()),
+            json!({
+                "state": "not_connected",
+                "login": null,
+                "remembered": false,
+                "permissions": [{"name": "metadata", "level": "read"}],
+                "writes": false,
+                "revoke_url": "https://github.com/settings/apps/authorizations",
+            })
+        );
+        let failure = block_on(github_begin_connect(harness.state())).unwrap_err();
+        assert_eq!(failure.code, "github.not_configured");
+        assert_eq!(failure.category, ErrorCategoryDto::Integration);
+        assert!(!block_on(github_cancel(harness.state())).unwrap());
+        // Nothing to list without a connection, and the account says nothing of GitHub repositories.
+        for failure in [
+            block_on(github_repositories(harness.state()))
+                .map(drop)
+                .unwrap_err(),
+            block_on(github_branches(harness.state(), "acme/widgets".to_owned()))
+                .map(drop)
+                .unwrap_err(),
+        ] {
+            assert_eq!(failure.code, "github.not_connected");
+            assert_eq!(failure.category, ErrorCategoryDto::User);
+        }
+        let account = json_of(&block_on(account_status(harness.state())).unwrap());
+        assert!(account.get("githubRepositories").is_none(), "{account}");
+        assert_eq!(account["state"], "signed_out");
+        // Disconnecting when nothing is connected is fine and changes nothing.
+        let view = json_of(&block_on(github_disconnect(harness.state())).unwrap());
+        assert_eq!(view["state"], "not_connected");
+    }
+
+    /// The project's repository is read from Git alone; a link needs a matching remote and is dropped on demand.
+    #[test]
+    fn the_repository_commands_read_git_and_a_link_needs_a_matching_remote() {
+        let harness = Harness::start();
+        let project = new_project(&harness);
+        let dir = harness.project_dir();
+        if !git(&dir, &["init", "-q"]) {
+            return;
+        }
+        git(&dir, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        assert!(git(&dir, &["add", "."]) && git(&dir, &["commit", "-q", "-m", "first"]));
+        let id = || project.project_id.clone();
+
+        let clean = json_of(&block_on(repository_changes(harness.state(), id())).unwrap());
+        assert_eq!(clean["branch"], "main");
+        assert_eq!(clean["clean"], true);
+        assert_eq!(clean["files"], json!([]));
+
+        std::fs::write(dir.join("a.txt"), "one\nTWO\n").unwrap();
+        let dirty = json_of(&block_on(repository_changes(harness.state(), id())).unwrap());
+        assert_eq!(dirty["clean"], false);
+        assert_eq!(dirty["files"][0]["path"], "a.txt");
+        assert_eq!(dirty["files"][0]["kind"], "modified");
+        let diff =
+            json_of(&block_on(repository_diff(harness.state(), id(), "a.txt".to_owned())).unwrap());
+        assert_eq!(
+            diff["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|l| *l == "+TWO")
+                .count(),
+            1
+        );
+        let refused = block_on(repository_diff(
+            harness.state(),
+            id(),
+            "elsewhere.txt".to_owned(),
+        ))
+        .unwrap_err();
+        assert_eq!(refused.code, "repository.path_not_changed");
+        let history = json_of(&block_on(repository_history(harness.state(), id())).unwrap());
+        assert_eq!(history[0]["subject"], "first");
+
+        // Not linked, not connected: the local state is there and GitHub is not asked.
+        let status = json_of(&block_on(project_github(harness.state(), id())).unwrap());
+        assert_eq!(status["remote"]["state"], "not_linked");
+        assert_eq!(status["local_branch"], "main");
+
+        let wrong = block_on(set_project_github_link(
+            harness.state(),
+            id(),
+            7,
+            "acme/widgets".to_owned(),
+            "main".to_owned(),
+        ))
+        .unwrap_err();
+        assert_eq!(wrong.code, "github.remote_mismatch");
+        assert!(git(
+            &dir,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/widgets.git"
+            ]
+        ));
+        let link = json_of(
+            &block_on(set_project_github_link(
+                harness.state(),
+                id(),
+                7,
+                "acme/widgets".to_owned(),
+                "main".to_owned(),
+            ))
+            .unwrap(),
+        );
+        assert_eq!(
+            link,
+            json!({"repository_id": 7, "full_name": "acme/widgets", "branch": "main"})
+        );
+        let linked = json_of(&block_on(project_github(harness.state(), id())).unwrap());
+        assert_eq!(linked["remote"]["state"], "not_connected");
+        assert_eq!(linked["link"]["branch"], "main");
+
+        block_on(clear_project_github_link(harness.state(), id())).unwrap();
+        let cleared = json_of(&block_on(project_github(harness.state(), id())).unwrap());
+        assert_eq!(cleared["link"], Value::Null);
+        // The folder was never written: its only change is the edit this test made.
+        let after = json_of(&block_on(repository_changes(harness.state(), id())).unwrap());
+        assert_eq!(after["files"].as_array().unwrap().len(), 1);
+    }
+}
+
+/// The main group's posts after `after`, oldest first; without it, the newest
+/// ones (WIT-47).
+#[tauri::command]
+pub async fn read_group(
+    state: State<'_, CoreState>,
+    after: Option<u64>,
+) -> Result<GroupReadDto, ErrorDto> {
+    state
+        .call(move |api| {
+            api.read_group(after)
+                .map(|read| GroupReadDto::from(&read))
+        })
+        .await
+}
+
+/// Posts in the main group as the person: every running agent is told and
+/// answers only if it has to; the ones it mentions as `@Name` are asked
+/// (WIT-47). The files and tasks it points at go with it.
+#[tauri::command]
+pub async fn post_to_group(
+    state: State<'_, CoreState>,
+    text: String,
+    references: Option<Vec<Reference>>,
+    voice: Option<VoiceClip>,
+) -> Result<GroupPostDto, ErrorDto> {
+    state
+        .call(move |api| {
+            api.post_to_group(text, references.unwrap_or_default(), voice)
+                .map(|post| GroupPostDto::from(&post))
+        })
+        .await
+}
+
+/// The files of the projects whose path holds `query`, for the `@` of a
+/// message.
+#[tauri::command]
+pub async fn search_project_files(
+    state: State<'_, CoreState>,
+    query: String,
+) -> Result<Vec<FileMatchDto>, ErrorDto> {
+    state
+        .call(move |api| {
+            api.search_project_files(&query, None)
+                .map(|files| files.iter().map(FileMatchDto::from).collect())
+        })
+        .await
 }

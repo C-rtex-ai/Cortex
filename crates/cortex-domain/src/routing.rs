@@ -270,6 +270,10 @@ pub enum ExclusionCode {
     /// `orchestrator.max_parallel_tasks_per_runtime` allows (ADR 0024).
     #[serde(rename = "routing.runtime_at_limit")]
     RuntimeAtLimit,
+    /// Its runtime failed this Task on a limit or a refused credential and
+    /// has nothing left to try (WIT-58, ADR 0057).
+    #[serde(rename = "routing.fallback_avoided")]
+    FallbackAvoided,
 }
 
 impl ExclusionCode {
@@ -284,6 +288,7 @@ impl ExclusionCode {
             Self::AgentUnavailable => "routing.agent_unavailable",
             Self::TakenThisRound => "routing.taken_this_round",
             Self::RuntimeAtLimit => "routing.runtime_at_limit",
+            Self::FallbackAvoided => "routing.fallback_avoided",
         }
     }
 
@@ -330,6 +335,10 @@ pub enum SelectionCode {
     /// After a failed attempt: a configured fallback of the failed runtime.
     #[serde(rename = "routing.fallback_after_failure")]
     FallbackAfterFailure,
+    /// After a limit: the same Agent, to run the Task on another model of
+    /// its runtime in the same Session (WIT-58).
+    #[serde(rename = "routing.fallback_model")]
+    FallbackModel,
     /// `policy` mode: the first matching `prefer` rule.
     #[serde(rename = "routing.preferred_by_rule")]
     PreferredByRule,
@@ -354,6 +363,7 @@ impl SelectionCode {
             Self::OnlyEligible => "routing.only_eligible",
             Self::UntriedAfterFailure => "routing.untried_after_failure",
             Self::FallbackAfterFailure => "routing.fallback_after_failure",
+            Self::FallbackModel => "routing.fallback_model",
             Self::PreferredByRule => "routing.preferred_by_rule",
             Self::PreferredRuntime => "routing.preferred_runtime",
             Self::LeastLoaded => "routing.least_loaded",
@@ -632,6 +642,20 @@ fn exclusion(
             None,
         );
     }
+    if task
+        .fallback()
+        .is_some_and(|fallback| fallback.avoid_runtimes.contains(&candidate.runtime_id))
+    {
+        return excluded(
+            ExclusionCode::FallbackAvoided,
+            format!(
+                "runtime {} failed this task on a limit or a credential and has nothing left \
+                 to try",
+                candidate.runtime_id
+            ),
+            None,
+        );
+    }
     let missing = candidate.missing_capabilities(task);
     if !missing.is_empty() {
         return excluded(
@@ -696,6 +720,8 @@ fn exclusion(
 /// fields compared in their order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
+    /// After a limit with another model left: not the Agent that stays.
+    moved: bool,
     tried: bool,
     fallback: usize,
     prefer: usize,
@@ -718,6 +744,8 @@ struct Ranking<'a> {
     /// Working Agents per runtime, over every candidate.
     load: BTreeMap<&'a RuntimeId, usize>,
     last_started: &'a HashMap<AgentId, Timestamp>,
+    /// The Agent a fallback keeps the Task on, to switch its model.
+    stay: Option<&'a AgentId>,
 }
 
 impl<'a> Ranking<'a> {
@@ -756,6 +784,9 @@ impl<'a> Ranking<'a> {
                 .map_or(&[], |attempt| policy.fallbacks.of(attempt.runtime_id())),
             load,
             last_started,
+            stay: task
+                .fallback()
+                .and_then(|fallback| fallback.agent_id.as_ref()),
         }
     }
 
@@ -785,6 +816,7 @@ impl<'a> Ranking<'a> {
             RoutingMode::Manual => (0, None),
         };
         Key {
+            moved: self.stay.is_some_and(|stay| *stay != candidate.agent_id),
             tried,
             fallback,
             prefer,
@@ -798,7 +830,9 @@ impl<'a> Ranking<'a> {
     /// The criterion that put `selected` (at `first`) before the Agent at
     /// `next`: the first field of their keys that differs.
     fn decisive(&self, first: &Key, next: &Key, selected: &Candidate) -> SelectionCode {
-        if first.tried != next.tried || first.fallback != next.fallback {
+        if first.moved != next.moved {
+            SelectionCode::FallbackModel
+        } else if first.tried != next.tried || first.fallback != next.fallback {
             if self.chain.contains(&selected.runtime_id) {
                 SelectionCode::FallbackAfterFailure
             } else {
@@ -849,6 +883,9 @@ impl<'a> Ranking<'a> {
         let mut why = Vec::new();
         if self.mode == RoutingMode::Manual {
             why.push("the agent the task is assigned to".to_owned());
+        }
+        if self.stay == Some(&selected.agent_id) {
+            why.push("kept after a limit to run on another model of its runtime".to_owned());
         }
         if !self.tried.is_empty() && !self.tried.contains(&selected.agent_id) {
             why.push(

@@ -1,9 +1,11 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { useState, type ComponentProps } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CoreStatusDto } from "../api/types";
-import { Sidebar, type Screen } from "../components/Sidebar";
+import { Sidebar } from "../components/Sidebar";
+import { AREAS, type PageId } from "../navigation";
 
 const READY: CoreStatusDto = {
   version: "0.1.0",
@@ -14,203 +16,179 @@ const READY: CoreStatusDto = {
   mcp: null,
 };
 
-function renderSidebar(screen: Screen = "agents", onNavigate = vi.fn(), pendingAuthorizations?: number) {
-  render(
-    <Sidebar core={READY} screen={screen} onNavigate={onNavigate} pendingAuthorizations={pendingAuthorizations} />,
-  );
-  return onNavigate;
+type Props = Partial<ComponentProps<typeof Sidebar>>;
+
+function renderSidebar({ page = "workspace/agents", onNavigate = vi.fn(), ...props }: Props = {}) {
+  const view = render(<Sidebar core={READY} page={page} onNavigate={onNavigate} {...props} />);
+  return { onNavigate, ...view };
 }
 
-describe("Sidebar", () => {
-  it("lists the sections of the approved layout", () => {
+/** The sidebar with the Shell's part: it keeps whether the sidebar is collapsed. */
+function Collapsible({ onNavigate = () => {} }: { onNavigate?: (page: PageId) => void }) {
+  const [collapsed, setCollapsed] = useState(false);
+  return (
+    <Sidebar
+      core={READY}
+      page="workspace/agents"
+      onNavigate={onNavigate}
+      collapsed={collapsed}
+      onToggleCollapsed={() => setCollapsed((held) => !held)}
+    />
+  );
+}
+
+const nav = () => within(screen.getByRole("navigation", { name: "Primary" }));
+const section = (name: string) => within(nav().getByRole("group", { name }));
+const item = (name: string) => nav().getByRole("button", { name: new RegExp(`^${name}`) });
+
+const WIDE = window.innerWidth;
+
+afterEach(() => {
+  window.innerWidth = WIDE;
+});
+
+describe("Sidebar pages (WIT-61)", () => {
+  it("lists every page in two sections, Settings at the foot, and nothing of the design's sample sections", () => {
     renderSidebar();
-    for (const label of ["CORE", "SYSTEM", "EXTENSIONS", "GLOBALS"]) {
-      expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+    for (const area of AREAS.filter((spec) => spec.id !== "settings")) {
+      expect(section(area.label).getAllByRole("button").map((button) => button.getAttribute("data-tour"))).toEqual([
+        ...area.pages,
+      ]);
+    }
+    expect(item("Settings")).toHaveAttribute("data-tour", "area-settings");
+    for (const label of ["CORE", "SYSTEM", "GLOBALS", "Configuration"]) {
+      expect(screen.queryByText(label)).toBeNull();
     }
     expect(screen.getByText("CORTEX")).toBeInTheDocument();
   });
 
-  it("has Agents selected and enabled", () => {
-    renderSidebar();
-    const agents = screen.getByRole("button", { name: "Agents" });
-    expect(agents).toHaveAttribute("aria-current", "page");
-    expect(agents).not.toHaveAttribute("aria-disabled");
-  });
-
-  it("enables Processes and navigates to it, marking the current screen", async () => {
-    const onNavigate = renderSidebar();
-    const processes = screen.getByRole("button", { name: "Processes" });
-    expect(processes).not.toHaveAttribute("aria-disabled");
-    expect(processes).not.toHaveAttribute("title");
-    expect(processes).not.toHaveAttribute("aria-current");
-
-    await userEvent.click(processes);
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("processes");
-  });
-
-  it("marks Processes, not Agents, as the current screen when it is open", async () => {
-    const onNavigate = renderSidebar("processes");
-    expect(screen.getByRole("button", { name: "Processes" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
-
-    await userEvent.click(screen.getByRole("button", { name: "Agents" }));
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("agents");
-  });
-
-  it("enables Tasks and navigates to it, marking it as the current screen when it is open", async () => {
-    const onNavigate = renderSidebar();
-    const tasks = screen.getByRole("button", { name: "Tasks" });
-    expect(tasks).not.toHaveAttribute("aria-disabled");
-    expect(tasks).not.toHaveAttribute("title");
-    expect(tasks).not.toHaveAttribute("aria-current");
-
-    await userEvent.click(tasks);
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("tasks");
-
-    cleanup();
-    renderSidebar("tasks");
-    expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
-  });
-
-  it("enables MCP and navigates to it, marking it as the current screen when it is open", async () => {
-    const onNavigate = renderSidebar();
-    const mcp = screen.getByRole("button", { name: "MCP" });
-    expect(mcp).not.toHaveAttribute("aria-disabled");
-    expect(mcp).not.toHaveAttribute("title");
-    expect(mcp).not.toHaveAttribute("aria-current");
-
-    await userEvent.click(mcp);
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("mcp");
-
-    cleanup();
-    renderSidebar("mcp");
-    expect(screen.getByRole("button", { name: "MCP" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
-  });
-
-  it("enables Skills and navigates to it, marking it as the current screen when it is open", async () => {
-    const onNavigate = renderSidebar();
-    const skills = screen.getByRole("button", { name: "Skills" });
-    expect(skills).not.toHaveAttribute("aria-disabled");
-    expect(skills).not.toHaveAttribute("title");
-    expect(skills).not.toHaveAttribute("aria-current");
-
-    await userEvent.click(skills);
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("skills");
-
-    cleanup();
-    renderSidebar("skills");
-    expect(screen.getByRole("button", { name: "Skills" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
-  });
-
-  it.each([
-    ["Hooks", "hooks"],
-    ["Behaviours", "behaviours"],
-] as const)("enables %s and navigates to it, marking it as the current screen when it is open", async (name, target) => {
-    const onNavigate = renderSidebar();
-    const item = screen.getByRole("button", { name });
-    expect(item).not.toHaveAttribute("aria-disabled");
-    expect(item).not.toHaveAttribute("title");
-
-    await userEvent.click(item);
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith(target);
-
-    cleanup();
-    renderSidebar(target);
-    expect(screen.getByRole("button", { name })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
-  });
-
-  it("enables Runtimes right after Processes in SYSTEM and navigates to it, marking it when it is open", async () => {
-    const onNavigate = renderSidebar();
-    const system = screen.getByText("SYSTEM").parentElement!;
-    // The category label is a button too; the items are the ones without aria-expanded.
-    expect(
-      within(system)
+  it.each(["workspace/agents", "chats/main", "control/approvals", "extensions/hooks"] as const)(
+    "marks %s and no other page",
+    (page) => {
+      renderSidebar({ page });
+      const marked = nav()
         .getAllByRole("button")
-        .filter((item) => !item.hasAttribute("aria-expanded"))
-        .map((item) => item.textContent),
-    ).toEqual([
-      "Processes",
-      "Runtimes",
-      "Resources",
-      "Events",
-    ]);
-    const runtimes = screen.getByRole("button", { name: "Runtimes" });
-    expect(runtimes).not.toHaveAttribute("aria-disabled");
-    expect(runtimes).not.toHaveAttribute("title");
-    expect(runtimes).not.toHaveAttribute("aria-current");
-    expect(runtimes.querySelector("svg path")).toHaveAttribute("d");
-
-    await userEvent.click(runtimes);
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("runtimes");
-
-    cleanup();
-    renderSidebar("runtimes");
-    expect(screen.getByRole("button", { name: "Runtimes" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Agents" })).not.toHaveAttribute("aria-current");
-  });
-
-  it("opens and closes a category from its label, hiding its items when closed", async () => {
-    renderSidebar();
-    const core = screen.getByRole("button", { name: "CORE" });
-    expect(core).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "Agents" })).toBeInTheDocument();
-
-    await userEvent.click(core);
-    expect(core).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("button", { name: "Agents" })).toBeNull();
-
-    await userEvent.click(core);
-    expect(core).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "Agents" })).toBeInTheDocument();
-  });
-
-  describe("pending authorizations badge", () => {
-    it("shows nothing while no request is pending", () => {
-      renderSidebar();
-      expect(screen.queryByRole("img")).toBeNull();
-      cleanup();
-      renderSidebar("agents", vi.fn(), 0);
-      expect(screen.queryByRole("img")).toBeNull();
-    });
-
-    it("counts the pending requests on the MCP item, with a name that says what it counts", () => {
-      renderSidebar("agents", vi.fn(), 2);
-      const mcp = screen.getByRole("button", { name: "MCP 2 pending authorization requests" });
-      expect(within(mcp).getByRole("img", { name: "2 pending authorization requests" })).toHaveTextContent("2");
-      // No other item carries a badge.
-      expect(screen.getAllByRole("img")).toHaveLength(1);
-    });
-
-    it("says request in the singular for one", () => {
-      renderSidebar("agents", vi.fn(), 1);
-      expect(screen.getByRole("img", { name: "1 pending authorization request" })).toBeInTheDocument();
-    });
-
-    it("stays on the MCP item while another screen is open", () => {
-      renderSidebar("processes", vi.fn(), 3);
-      expect(screen.getByRole("img", { name: "3 pending authorization requests" })).toBeInTheDocument();
-    });
-  });
-
-  it.each(["Context", "Resources", "Events", "Tools"])(
-    "keeps %s inert and labeled as unavailable",
-    async (name) => {
-      const onNavigate = renderSidebar();
-      const item = screen.getByRole("button", { name });
-      expect(item).toBeDisabled();
-      expect(item).toHaveAttribute("title", "Not available yet");
-      expect(item).not.toHaveAttribute("aria-current");
-
-      await userEvent.click(item);
-      expect(onNavigate).not.toHaveBeenCalled();
-      expect(screen.getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
-      expect(item).not.toHaveAttribute("aria-current");
+        .filter((button) => button.getAttribute("aria-current") === "page");
+      expect(marked.map((button) => button.getAttribute("data-tour"))).toEqual([page]);
     },
   );
+
+  it("opens a page with one click, and Settings on its General section", async () => {
+    const onNavigate = vi.fn();
+    renderSidebar({ onNavigate });
+    await userEvent.click(item("Hooks"));
+    await userEvent.click(item("Settings"));
+    expect(onNavigate.mock.calls).toEqual([["extensions/hooks"], ["settings/general"]]);
+  });
+
+  it("gives every page an icon", () => {
+    renderSidebar();
+    for (const button of nav().getAllByRole("button").filter((button) => button.hasAttribute("data-nav-item"))) {
+      expect(button.querySelector("svg")).not.toBeNull();
+    }
+  });
+
+  describe("badges", () => {
+    it("show nothing while nothing waits", () => {
+      renderSidebar();
+      expect(screen.queryByRole("img")).toBeNull();
+      expect(item("Control")).not.toHaveTextContent(/\d/);
+    });
+
+    it("count on Control, from any page", () => {
+      renderSidebar({ page: "extensions/skills", pendingApprovals: 3 });
+      expect(nav().getByRole("button", { name: "Control 3 pending approval requests" })).toHaveTextContent("3");
+    });
+
+    it("say request in the singular for one", () => {
+      renderSidebar({ pendingApprovals: 1 });
+      expect(screen.getByRole("img", { name: "1 pending approval request" })).toBeInTheDocument();
+    });
+  });
+});
+
+describe("Sidebar keyboard", () => {
+  it("walks the pages with the arrows, Home and End, going nowhere", async () => {
+    const { onNavigate } = renderSidebar();
+    item("Agents").focus();
+
+    await userEvent.keyboard("{ArrowDown}");
+    expect(item("Chats")).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp}");
+    expect(item("Agents")).toHaveFocus();
+    await userEvent.keyboard("{End}");
+    expect(item("Behaviours")).toHaveFocus();
+    await userEvent.keyboard("{Home}");
+    expect(item("Agents")).toHaveFocus();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("collapses and expands with Ctrl+B, but leaves it to fields and terminals", () => {
+    render(
+      <>
+        <Collapsible />
+        <input aria-label="field" />
+        <div className="xterm">
+          <span data-testid="screen" />
+        </div>
+      </>,
+    );
+    const toggle = (target: Element | Window = window) => fireEvent.keyDown(target, { key: "b", ctrlKey: true });
+    const primary = screen.getByRole("navigation", { name: "Primary" });
+
+    toggle(screen.getByRole("textbox", { name: "field" }));
+    toggle(screen.getByTestId("screen"));
+    expect(primary).not.toHaveAttribute("data-rail");
+    toggle();
+    expect(primary).toHaveAttribute("data-rail");
+    toggle();
+    expect(primary).not.toHaveAttribute("data-rail");
+  });
+});
+
+describe("Sidebar rail", () => {
+  it("shows only the icons, each page named by its tooltip", async () => {
+    const onNavigate = vi.fn();
+    render(<Collapsible onNavigate={onNavigate} />);
+    await userEvent.click(nav().getByRole("button", { name: "Collapse sidebar" }));
+
+    expect(screen.getByRole("navigation", { name: "Primary" })).toHaveAttribute("data-rail");
+    expect(item("Hooks")).toHaveAttribute("title", "Hooks");
+    await userEvent.click(item("Hooks"));
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("extensions/hooks");
+  });
+
+  it("is what a narrow window shows, whatever was chosen, with no button to widen it", () => {
+    window.innerWidth = 899;
+    renderSidebar({ onToggleCollapsed: vi.fn() });
+    expect(screen.getByRole("navigation", { name: "Primary" })).toHaveAttribute("data-rail");
+    expect(screen.queryByRole("button", { name: /sidebar$/ })).toBeNull();
+
+    window.innerWidth = 900;
+    fireEvent(window, new Event("resize"));
+    expect(screen.getByRole("navigation", { name: "Primary" })).not.toHaveAttribute("data-rail");
+    expect(screen.getByRole("button", { name: "Collapse sidebar" })).toBeInTheDocument();
+  });
+});
+
+describe("Sidebar footer", () => {
+  it("keeps the window's actions above the divider, with WORKSPACE and the account below it", () => {
+    renderSidebar({ onSendFeedback: vi.fn(), onRestoreSnapshot: vi.fn(), onSwitchWorkspace: vi.fn(), accountName: "Tester" });
+    const feedback = screen.getByRole("button", { name: "Send feedback" });
+    const restore = screen.getByRole("button", { name: "Restore snapshot" });
+    const workspace = screen.getByText("WORKSPACE");
+    const account = screen.getByText("Tester");
+    const following = Node.DOCUMENT_POSITION_FOLLOWING;
+
+    expect(item("Settings").compareDocumentPosition(feedback) & following).toBeTruthy();
+    expect(restore.compareDocumentPosition(workspace) & following).toBeTruthy();
+    expect(workspace.compareDocumentPosition(account) & following).toBeTruthy();
+    const actions = feedback.parentElement!;
+    expect(actions).toBe(restore.parentElement);
+    expect(actions.contains(workspace)).toBe(false);
+    expect(workspace.closest("div[class*='footerBase']")).not.toBeNull();
+    expect(account.closest("div[class*='footerBase']")).not.toBeNull();
+  });
 
   it("shows the real Core phase and version on the WORKSPACE row", () => {
     renderSidebar();
@@ -221,7 +199,7 @@ describe("Sidebar", () => {
   });
 
   it("shows a dash as the phase when the Core has none", () => {
-    render(<Sidebar core={{ ...READY, phase: null }} screen="agents" onNavigate={vi.fn()} />);
+    renderSidebar({ core: { ...READY, phase: null } });
     expect(within(screen.getByRole("group", { name: "Core status" })).getByText("—")).toBeInTheDocument();
   });
 
@@ -235,13 +213,7 @@ describe("Sidebar", () => {
     });
 
     it("is a dash, without a title, when the Core reports none", () => {
-      render(
-        <Sidebar
-          core={{ ...READY, data_dir: null, data_dir_display: null }}
-          screen="agents"
-          onNavigate={vi.fn()}
-        />,
-      );
+      renderSidebar({ core: { ...READY, data_dir: null, data_dir_display: null } });
       const workspace = screen.getByText("WORKSPACE").parentElement!.parentElement!;
       const path = within(workspace).getAllByText("—").find((element) => !element.closest("[role=group]"))!;
       expect(path).not.toHaveAttribute("title");
@@ -255,6 +227,12 @@ describe("Sidebar", () => {
       return menu ? within(menu).getAllByRole("button") : [];
     };
 
+    it("shows the beta participant's name, with its initial, when it is given", () => {
+      renderSidebar({ accountName: "Artur Daros" });
+      expect(within(trigger()).getByText("Artur Daros")).toBeInTheDocument();
+      expect(within(trigger()).getByText("A")).toBeInTheDocument();
+    });
+
     it("shows placeholders only: nothing of the design's sample account", () => {
       renderSidebar();
       expect(within(trigger()).getAllByText("—")).toHaveLength(3);
@@ -264,22 +242,31 @@ describe("Sidebar", () => {
       expect(items()).toEqual([]);
     });
 
-    it("opens on click with three disabled items and closes on a second click", async () => {
+    it("opens on click with Sign in and Manage account while no one is signed in, and closes on a second click", async () => {
       renderSidebar();
       await userEvent.click(trigger());
 
       expect(trigger()).toHaveAttribute("aria-expanded", "true");
       expect(screen.getByRole("group", { name: "Account" })).toBeInTheDocument();
-      expect(items().map((item) => item.textContent)).toEqual(["Account settings", "Switch account", "Sign out"]);
-      for (const item of items()) {
-        expect(item).toHaveAttribute("aria-disabled", "true");
-        expect(item).toHaveAttribute("title", "Not available yet");
-      }
-      // An item does nothing, not even close the menu.
-      await userEvent.click(items()[2]);
-      expect(items()).toHaveLength(3);
+      expect(items().map((item) => item.textContent)).toEqual(["Sign in", "Manage account"]);
+      // Without the account (the sidebar alone) Sign in cannot run: it stays in place, inert, and nothing is "not available".
+      expect(items()[0]).toHaveAttribute("aria-disabled", "true");
+      expect(items()[1]).not.toHaveAttribute("aria-disabled");
+      expect(screen.queryByTitle("Not available yet")).toBeNull();
+      // An inert item does nothing, not even close the menu.
+      await userEvent.click(items()[0]);
+      expect(items()).toHaveLength(2);
 
       await userEvent.click(trigger());
+      expect(items()).toEqual([]);
+    });
+
+    it("opens Settings › Account from Manage account and closes", async () => {
+      const { onNavigate } = renderSidebar();
+      await userEvent.click(trigger());
+
+      await userEvent.click(items()[1]);
+      expect(onNavigate).toHaveBeenCalledExactlyOnceWith("settings/account");
       expect(items()).toEqual([]);
     });
 
@@ -289,13 +276,13 @@ describe("Sidebar", () => {
 
       await userEvent.click(screen.getByRole("group", { name: "Account" }));
 
-      expect(items()).toHaveLength(3);
+      expect(items()).toHaveLength(2);
     });
 
     it("closes on a click outside of it", async () => {
       renderSidebar();
       await userEvent.click(trigger());
-      expect(items()).toHaveLength(3);
+      expect(items()).toHaveLength(2);
 
       await userEvent.click(document.body);
       expect(items()).toEqual([]);
@@ -316,7 +303,7 @@ describe("Sidebar", () => {
       renderSidebar();
       trigger().focus();
       await userEvent.keyboard("{Enter}");
-      expect(items()).toHaveLength(3);
+      expect(items()).toHaveLength(2);
       await userEvent.tab();
       expect(items()[0]).toHaveFocus();
     });
@@ -324,7 +311,7 @@ describe("Sidebar", () => {
     it("closes when the focus leaves it", async () => {
       renderSidebar();
       await userEvent.click(trigger());
-      items()[2].focus();
+      items()[1].focus();
 
       await userEvent.tab();
       expect(items()).toEqual([]);

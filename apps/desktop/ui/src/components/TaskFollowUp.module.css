@@ -1,0 +1,45 @@
+/* The lines under a task row: a request it waits on, what its agent reports, the project's folder. */
+.line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.text {
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.code {
+  margin-left: 6px;
+  font-family: var(--font-mono);
+  color: var(--text);
+}
+
+.buttons {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.folder {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Same spacing as the other lines under a task row (TaskTable's `.routing`). */
+.worktree {
+  padding: 2px 16px 4px;
+  border-bottom: 1px solid var(--surface);
+}
+
+.note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-disabled);
+}

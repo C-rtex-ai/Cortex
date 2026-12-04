@@ -34,6 +34,8 @@ const FEEDBACK_CATEGORIES = ["bug", "experience", "feature_request", "other"];
 const FEEDBACK_PLATFORMS = ["windows", "macos", "linux", "other"];
 const APP_VERSION = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/;
 const DOWNLOAD_TTL_SECONDS = 120;
+/** Installers of the other apps in the beta bucket, by app name; each app has one fixed file. */
+const APP_INSTALLERS: Record<string, string> = { mycortex: "mycortex_0.1.0_x64-setup.exe" };
 /** file_size_limit of the private bucket beta-installers. */
 const MAX_INSTALLER_BYTES = 209_715_200;
 
@@ -74,6 +76,7 @@ const ACTIONS: Record<string, "GET" | "POST"> = {
   verify: "POST",
   access: "POST",
   download: "POST",
+  app_download: "POST",
   feedback: "POST",
 };
 
@@ -333,6 +336,20 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
             "ok", "state", "already_registered", "access_token", "access_expires_at", "capacity", "participant",
             "installer_available",
           ]), origin);
+        }
+        case "app_download": {
+          const token = field(input, "token", 128);
+          const app = field(input, "app", 64);
+          const object = app !== null && Object.hasOwn(APP_INSTALLERS, app) ? APP_INSTALLERS[app] : null;
+          if (token === null || object === null) return failure("invalid_request", origin);
+          const result = await deps.rpc("beta_access", { p_program: program, p_token: token, p_ip: ip });
+          if (result.ok !== true) return fromRpcError(action, result, origin);
+          const url = await deps.signer("beta-installers", object, DOWNLOAD_TTL_SECONDS);
+          if (!url) {
+            log("beta_sign_failed", { action });
+            return failure("installer_not_available", origin);
+          }
+          return respond(200, { ok: true, url, expires_in: DOWNLOAD_TTL_SECONDS, file_name: object }, origin);
         }
         case "access":
         case "download": {

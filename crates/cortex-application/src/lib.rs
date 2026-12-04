@@ -9,30 +9,36 @@ use std::time::Duration;
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::behavior::BehaviorCatalog;
 use cortex_domain::event::event_types;
+use cortex_domain::github::GitHubLinkRepository;
 use cortex_domain::handoff::OutputSealer;
 use cortex_domain::hook::HookCatalog;
 use cortex_domain::ids::{CorrelationId, EventId};
 use cortex_domain::lifecycle::CorePhase;
+use cortex_domain::local_repository::LocalRepositoryPort;
 use cortex_domain::oauth::OAuthStore;
 use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::{Action, ActionClass, Decision, PermissionCheck};
 use cortex_domain::ports::{
-    ClockPort, ConversationRepository, EventBusPort, FilesystemPort, IdPort, JitterPort, LogLevel,
-    LogPort, LogRecord, MessageRepository, ModelRouterPort, ObjectiveRepository, PlannerPort,
-    ProcessPort, ProjectRepository, ProposalRepository, RuntimeRegistryPort, SecretPort,
+    ClockPort, CollaborationAssets, CollaborationRepository, ConversationRepository, EventBusPort,
+    FilesystemPort, IdPort, JitterPort, LogLevel, LogPort, LogRecord, MessageRepository,
+    ModelRouterPort, ObjectiveRepository, PlannerPort, ProcessPort, ProjectContextRepository,
+    ProjectRepository, ProjectScannerPort, ProposalRepository, RuntimeRegistryPort, SecretPort,
     SettingsRepository, SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
     TranscriptStore, VerificationCommandPort,
 };
 use cortex_domain::redaction::Redactor;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::CommandPort;
+use cortex_domain::snapshot::SnapshotPort;
 use cortex_domain::verification::VerificationSpec;
 use cortex_domain::workspace::WorkspacePort;
 use serde_json::{Value, json};
 
 use crate::approvals::{Approvals, ApprovalsDeps};
+use crate::collaboration::Collaborators;
 use crate::credentials::{LogThrottle, SessionCredentials};
 use crate::events::AgentEventFeed;
+use crate::feed::DelegationFeed;
 use crate::hooks::Hooks;
 use crate::idle::IdleMonitor;
 use crate::messages::InboxNotifier;
@@ -46,71 +52,121 @@ use crate::supervisor::Supervisor;
 use crate::threads::{Spawn, os_thread};
 use crate::verification::Verifications;
 
+mod accounts;
 mod agent;
 mod approvals;
 mod behaviors;
+mod browser;
+mod code_graph;
+mod collaboration;
 mod context;
+mod conversations;
 mod credentials;
 mod events;
+mod feed;
 #[cfg(test)]
 mod fixture;
 mod flow;
+mod github;
+mod group;
+mod references;
 mod hooks;
+mod identity;
 mod idle;
 mod messages;
 mod model_routing;
 mod oauth;
 mod orchestration;
+mod ponytail;
 mod project;
+mod project_context;
 mod proposals;
 mod recovery;
+mod repository_view;
 mod runtime;
+mod runtime_errors;
 mod runtimes;
 mod settings;
 mod setup;
 mod skills;
+mod snapshots;
 mod supervisor;
 mod terminal;
 mod threads;
+mod usage;
 mod verification;
 
+pub use accounts::{ACCOUNT_TICK, AccountsDeps, CliAccountView, CliAccountsView};
 pub use agent::{CreateAgentRequest, UpdateAgentRequest};
 pub use approvals::{ApprovalState, ApprovalView, DecidedBy};
-pub use behaviors::{AgentBehaviors, BehaviorsView};
+pub use behaviors::{AgentBehaviors, BehaviorsView, LiveBehaviors};
+pub use code_graph::CodeGraphView;
+pub use cortex_domain::accounts::{
+    Account, AccountDriver, AccountProbe, AccountRepository, AccountSettings, AuthState, Strategy,
+};
+pub use collaboration::{
+    CollaborationView, DelegateRequest, DelegationView, Participant, Peers, Standing,
+};
 pub use context::{CallContext, Caller, Origin};
+pub use conversations::AgentPair;
 pub use cortex_domain::agent::{Agent, AgentConfig, AgentFailure, AgentRole, InteractionMode};
 pub use cortex_domain::approval::Risk as ApprovalRisk;
 pub use cortex_domain::behavior::{
     BehaviorConflict, BehaviorDefinition, EffectiveBehaviors, IdleRelease, IgnoredPermissions,
     InvalidEntry, Level, RetryRule, ReviewRule, Scope as PolicyScope, Sourced,
 };
+pub use cortex_domain::code_graph::{
+    DEFAULT_QUERY_BUDGET, GraphQuestion, GraphState, GraphStatus, MAX_QUERY_BUDGET,
+    MAX_QUESTION_CHARS,
+};
+pub use cortex_domain::collaboration::{
+    Delegation, MAX_DELEGATION_DEPTH, MAX_INSTRUCTION_BYTES as MAX_DELEGATION_INSTRUCTION_BYTES,
+    MAX_TITLE_CHARS as MAX_DELEGATION_TITLE_CHARS, SKILL_NAME as COLLABORATION_SKILL_NAME,
+};
 pub use cortex_domain::conversation::Conversation;
 pub use cortex_domain::error::{CortexError, ErrorCategory};
 pub use cortex_domain::event::{Event, EventSubscriber, Subscription};
 pub use cortex_domain::execution::{Execution, ExecutionState};
 pub use cortex_domain::flow::{Flow, FlowState, PausePolicy, Reassignment, SHUTDOWN_GRACE_SECS};
+pub use cortex_domain::github::{
+    GitHubLink, HeadComparison, REVOKE_URL, RemoteBranch, RemoteRepository,
+};
 pub use cortex_domain::handoff::MAX_OUTPUTS_PER_TASK;
 pub use cortex_domain::hook::{HookAction, HookDefinition, HookFilter};
 pub use cortex_domain::ids::{
-    AgentId, ExecutionId, MessageId, ObjectiveId, ProcessId, ProjectId, ProposalId, SessionId,
-    TaskId,
+    AgentId, DelegationId, ExecutionId, MessageId, ObjectiveId, ProcessId, ProjectId, ProposalId,
+    SessionId, TaskId,
 };
 pub use cortex_domain::lifecycle::AgentState;
+pub use cortex_domain::local_repository::{
+    ChangeKind, ChangedFile, CommitSummary, FileDiff, RepositoryChanges,
+};
 pub use cortex_domain::message::{
     Channel as MessageChannel, DEFAULT_TTL_SECONDS as DEFAULT_MESSAGE_TTL_SECONDS, Inbox,
     MAX_BODY_BYTES as MAX_MESSAGE_BODY_BYTES, MAX_DEDUPE_KEY_CHARS,
     MAX_TTL_SECONDS as MAX_MESSAGE_TTL_SECONDS, Message, MessageKind, MessageState, Posted,
-    Recipient as MessageRecipient, Sender as MessageSender,
+    Recipient as MessageRecipient, Sender as MessageSender, Topic as MessageTopic,
 };
 pub use cortex_domain::model_routing::{MAX_MODEL_CHARS, ModelDecision, ModelSource};
 pub use cortex_domain::oauth::ClientAuthMethod;
 pub use cortex_domain::output::{OutputLine, OutputSlice};
+pub use cortex_domain::percent::{percent_decode, percent_encode};
 pub use cortex_domain::ports::RouterStatus;
 pub use cortex_domain::process::{OutputStream, ProcessOwner, ProcessSnapshot, ProcessState};
 pub use cortex_domain::project::Project;
+pub use cortex_domain::project_context::{
+    Confidence, InstructionFile, InstructionFormat, InstructionProblem, InstructionState,
+    MAX_DELIVERED_INSTRUCTIONS, MAX_INSTRUCTION_BYTES, MAX_INSTRUCTION_FILES,
+    MAX_INSTRUCTION_TOTAL_BYTES, MAX_SCAN_DEPTH, MAX_SCAN_FOLDERS, Repository, RepositoryState,
+    RootAccess, SkipReason, Skipped, StackFinding, StackKind, WorkingTree, display_path,
+};
+pub use cortex_domain::planning::{
+    ContextPackage, FileConflict, ObjectiveReport, OpenWork, TaskGraph, TaskReport, Verdict,
+};
 pub use cortex_domain::proposal::{
-    Estimate, MAX_PLAN_BYTES, MAX_REASON_CHARS, Plan, PlanInput, Proposal, ProposalState,
-    ProposedTask, Resolution, Source as ProposalSource, TaskInput,
+    Estimate, MAX_NOTES, MAX_PLAN_BYTES, MAX_PLAN_NOTE_CHARS, MAX_REASON_CHARS, MAX_STRATEGY_CHARS,
+    Plan, PlanInput, Proposal, ProposalState, ProposedTask, Resolution, Source as ProposalSource,
+    SpecInput, TaskInput, TaskSpec,
 };
 pub use cortex_domain::routing::{
     Exclusion as RoutingExclusion, ExclusionCode, FallbackChains, RouteChoice, RoutingDecision,
@@ -139,7 +195,18 @@ pub use cortex_domain::work::{AgentWork, StepProgress, WorkPhase, WorkSnapshot, 
 pub use cortex_domain::workspace::MAX_PATHS_PER_TASK;
 pub use credentials::{LocalTokenStatus, MCP_TOKEN_ENV, MCP_URL_ENV, McpAccess};
 pub use events::{AgentChange, AgentEvent, AgentEventSlice};
+pub use github::{
+    BranchList, ConnectPrompt, GitHubDeps, GitHubPage, GitHubService, GitHubState, GitHubView,
+    ProjectGitHub, RemoteCheck, RepositoryList,
+};
+pub use cortex_domain::identity::{LinkedIdentity, Profile, Provider};
 pub use hooks::{HookOutcome, HookRun, HooksView};
+pub use identity::{AccountState, AccountView, IdentityDeps, IdentityService};
+pub use group::{GroupEntry, GroupRead};
+pub use references::{FileMatch, ReferenceEntry};
+pub use cortex_domain::group::Reference;
+pub use cortex_domain::group::Author as GroupAuthor;
+pub use cortex_domain::voice::VoiceClip;
 pub use messages::{PostMessageRequest, ReadMessagesRequest};
 pub use oauth::{
     AuthorizationDecision, AuthorizationOutcome, AuthorizationRequest, AuthorizationStart,
@@ -150,14 +217,24 @@ pub use orchestration::{
     CreateObjectiveRequest, CreateTaskRequest, ObjectiveView, OrchestrationConfig, TaskView,
     Waiting,
 };
+pub use project_context::{InstructionChoice, InstructionView, ProjectInsights, RuntimeContext};
 pub use proposals::{ApprovedProposal, ProposalFilter};
 pub use recovery::RecoveryReport;
+pub use repository_view::INVALID_LINK;
 pub use runtimes::{HealthState, RuntimeHealth, RuntimeView};
 pub use settings::SettingsView;
+pub use browser::{BrowserInstallTask, BrowserView, IDLE_MINUTES as BROWSER_IDLE_MINUTES};
+pub use cortex_domain::browser::{BROWSER_ACTIONS, BrowserSession, MAX_URL_CHARS as MAX_BROWSER_URL_CHARS};
+pub use ponytail::{PonytailRuntime, PonytailState, PonytailTask, PonytailView};
 pub use setup::{
     InstallOffer, InstallState, InstallTaskView, RuntimeSetupItem, RuntimeSetupView, SetupStatus,
 };
 pub use skills::{AgentSkills, SkillDecision, SkillView, SkillsView};
+pub use snapshots::{RestoredProject, SnapshotView};
+pub use cortex_domain::usage::{
+    UsageAmount, UsageConsumption, UsageReading, UsageSource, UsageUnavailable, UsageWindow,
+};
+pub use usage::{AgentsUsage, RuntimeUsage, UsageMonitor, UsageSnapshot, UsageState};
 
 const LIFECYCLE_MODULE: &str = "application.lifecycle";
 const API_MODULE: &str = "application.api";
@@ -214,6 +291,9 @@ pub struct ApiDependencies {
     pub hooks: HookCatalog,
     /// The behaviors of `behaviors.json` (TODO 11.3), valid or not.
     pub behaviors: BehaviorCatalog,
+    /// Where `behaviors.json` is kept: the Behaviours screen writes it, and
+    /// what it writes applies at once.
+    pub policy_storage: Arc<dyn cortex_domain::ports::StoragePort>,
     /// Each project's verification, from `config.json` (ADR 0020); a project
     /// without one has its Tasks wait for a person's approval.
     pub verification: HashMap<ProjectId, VerificationSpec>,
@@ -241,6 +321,32 @@ pub struct ApiDependencies {
     /// Each Agent's console output kept between runs (QA-002);
     /// [`cortex_domain::ports::NoTranscripts`] keeps none.
     pub transcripts: Arc<dyn TranscriptStore>,
+    /// Which projects collaborate and the delegations between their Agents
+    /// (WIT-22, ADR 0037).
+    pub collaboration: Arc<dyn CollaborationRepository>,
+    /// The skill of collaboration on disk and the `cortex` command.
+    pub collaboration_assets: Arc<dyn CollaborationAssets>,
+    /// The compressed copies of a project's folder taken before its sessions
+    /// (ADR 0043).
+    pub snapshots: Arc<dyn SnapshotPort>,
+    /// Looks at a project's folder, read-only (session 04, ADR 0039).
+    pub project_scanner: Arc<dyn ProjectScannerPort>,
+    /// The user's decisions about the instruction files of each project.
+    pub project_context: Arc<dyn ProjectContextRepository>,
+    /// The project folder's own Git repository, read-only (session 06, ADR 0041).
+    pub local_repository: Arc<dyn LocalRepositoryPort>,
+    /// The GitHub repository and branch each project follows.
+    pub github_links: Arc<dyn GitHubLinkRepository>,
+    /// Sums what the turns of the Agents used, per runtime (ADR 0047).
+    pub usage: Arc<UsageMonitor>,
+    /// Graphify: the code graph of each project (WIT-58, ADR 0057).
+    pub code_graph: Arc<dyn cortex_domain::code_graph::CodeGraphPort>,
+    /// Ponytail's state on this machine (WIT-59, ADR 0058).
+    pub ponytail: Arc<dyn cortex_domain::ponytail::PonytailPort>,
+    /// The Obscura browser and its sessions (WIT-59, ADR 0058).
+    pub browser: Arc<dyn cortex_domain::browser::BrowserPort>,
+    /// The accounts of Claude Code and Codex (WIT-60, ADR 0059).
+    pub accounts: AccountsDeps,
 }
 
 /// Façade of the Core: owns the Core lifecycle phase and the Project, Agent
@@ -271,10 +377,15 @@ pub struct CortexApi {
     agent_events: Arc<AgentEventFeed>,
     /// Keeps `agent_events` fed for the life of the API.
     _agent_events_feed: Subscription,
+    /// Keeps the delegations in the Agents' console feed (WIT-30).
+    _delegation_feed: Subscription,
     runtime_health: Arc<RuntimeHealthBoard>,
     /// Starts the threads of the shutdown's runtime stops; tests replace it
     /// with one the OS refuses.
     stop_spawn: Mutex<Spawn>,
+    /// How long a stop waits for the owner of a session to finish it; tests
+    /// shorten it.
+    stop_wait: Mutex<Duration>,
     /// Owner of the Task Lifecycle (ADR 0011) and of the ceilings of running
     /// Tasks (ADR 0024).
     orchestrator: Arc<Orchestrator>,
@@ -292,7 +403,8 @@ pub struct CortexApi {
     runtime_setup: Arc<RuntimeSetupBoard>,
     setup_record: Arc<dyn SetupRecordRepository>,
     /// The policies of `behaviors.json`, read by the use cases they affect.
-    behaviors: Arc<BehaviorCatalog>,
+    behaviors: Arc<LiveBehaviors>,
+    policy_storage: Arc<dyn cortex_domain::ports::StoragePort>,
     /// Keeps the hooks fed with events for the life of the API.
     _hook_trigger: Subscription,
     /// Runs the hooks while the Core is `READY` (ADR 0016).
@@ -325,6 +437,37 @@ pub struct CortexApi {
     /// The tool permission requests of the running turns.
     pub(crate) approvals: Arc<Approvals>,
     transcripts: Arc<dyn TranscriptStore>,
+    /// Which projects collaborate and the delegations, and the lock of their
+    /// writes (WIT-22, ADR 0037).
+    collaboration: Arc<dyn CollaborationRepository>,
+    collaboration_writer: Mutex<()>,
+    collaboration_assets: Arc<dyn CollaborationAssets>,
+    snapshots: Arc<dyn SnapshotPort>,
+    project_scanner: Arc<dyn ProjectScannerPort>,
+    project_context: Arc<dyn ProjectContextRepository>,
+    local_repository: Arc<dyn LocalRepositoryPort>,
+    github_links: Arc<dyn GitHubLinkRepository>,
+    /// Sums what the turns of the Agents used (ADR 0047).
+    usage: Arc<UsageMonitor>,
+    /// Keeps the collaboration engine woken by what it reacts to.
+    _collaboration_wake: Subscription,
+    /// Delivers the outcomes of delegations and wakes idle Agents while the
+    /// Core is `READY`.
+    collaborators: Collaborators,
+    /// Updates the code graphs in the background, one project at a time.
+    code_graphs: Arc<code_graph::CodeGraphs>,
+    /// Asks for a graph update when an Objective ends or a Session closes.
+    _graph_trigger: Subscription,
+    /// Ponytail's page and installs (WIT-59).
+    ponytails: ponytail::Ponytails,
+    /// Obscura's install and sessions (WIT-59).
+    browsers: browser::Browsers,
+    /// The accounts and which one each session runs on (WIT-60).
+    accounts: Arc<accounts::Accounts>,
+    /// Keeps the account thread woken when an Agent becomes `READY`.
+    _account_wake: Subscription,
+    /// Reads quotas and moves idle Agents while the Core is `READY`.
+    account_monitor: accounts::AccountMonitor,
 }
 
 impl CortexApi {
@@ -342,9 +485,14 @@ impl CortexApi {
             &deps.hooks,
             &deps.behaviors,
         );
-        let behaviors = Arc::new(deps.behaviors);
+        let behaviors = Arc::new(LiveBehaviors::new(deps.behaviors));
         let agent_events = Arc::new(AgentEventFeed::starting_at(deps.clock.now()));
         let feed = deps.events.subscribe(agent_events.clone());
+        let delegation_feed = deps.events.subscribe(Arc::new(DelegationFeed {
+            agents: Arc::clone(&deps.agents),
+            sessions: Arc::clone(&deps.sessions),
+            transcripts: Arc::clone(&deps.transcripts),
+        }));
         let runtime_health = Arc::new(RuntimeHealthBoard::new(
             deps.events.clone(),
             deps.clock.clone(),
@@ -375,7 +523,6 @@ impl CortexApi {
             api: me.clone(),
         });
         let approvals = Approvals::new(ApprovalsDeps {
-            settings: Arc::clone(&settings),
             agents: Arc::clone(&deps.agents),
             projects: Arc::clone(&deps.projects),
             sessions: Arc::clone(&deps.sessions),
@@ -391,7 +538,16 @@ impl CortexApi {
             deps.clock.clone(),
             deps.log.clone(),
         ));
+        let accounts = Arc::new(accounts::Accounts::new(
+            deps.accounts.repository,
+            deps.accounts.drivers,
+            deps.accounts.root,
+        ));
+        let account_monitor =
+            accounts::AccountMonitor::start(deps.accounts.tick, me.clone(), deps.log.clone());
+        let account_wake = deps.events.subscribe(Arc::new(account_monitor.waker()));
         let orchestration = Arc::new(Orchestration {
+            accounts: Arc::clone(&accounts),
             orchestrator: Arc::clone(&orchestrator),
             agents: Arc::clone(&deps.agents),
             sessions: Arc::clone(&deps.sessions),
@@ -409,6 +565,8 @@ impl CortexApi {
             projects: Arc::clone(&deps.projects),
             workspaces: Arc::clone(&deps.workspaces),
             models,
+            transcripts: Arc::clone(&deps.transcripts),
+            api: me.clone(),
         });
         let task_facts = deps
             .events
@@ -430,7 +588,9 @@ impl CortexApi {
             deps.clock.clone(),
         );
         let hook_trigger = deps.events.subscribe(Arc::new(hooks.trigger()));
+        // shortcut: an idle behavior added later on the Behaviours screen needs a restart to start the monitor.
         let idle_enabled = behaviors
+            .current()
             .behaviors()
             .iter()
             .any(|behavior| behavior.enabled() && behavior.idle().is_some());
@@ -439,6 +599,12 @@ impl CortexApi {
         let idle_wake = deps.events.subscribe(Arc::new(idle_monitor.waker()));
         let supervisor = Supervisor::start(me.clone(), deps.log.clone(), deps.ids.clone());
         let supervisor_wake = deps.events.subscribe(Arc::new(supervisor.waker()));
+        let collaborators = Collaborators::start(me.clone(), deps.log.clone(), deps.ids.clone());
+        let collaboration_wake = deps.events.subscribe(Arc::new(collaborators.waker()));
+        let code_graphs = code_graph::CodeGraphs::start(Arc::clone(&deps.code_graph), me.clone());
+        let graph_trigger = deps
+            .events
+            .subscribe(Arc::new(code_graph::GraphTrigger(me.clone())));
         Self {
             admission: Mutex::new(Admission {
                 phase: CorePhase::Starting,
@@ -465,8 +631,10 @@ impl CortexApi {
             registrations_logged: LogThrottle::default(),
             agent_events,
             _agent_events_feed: feed,
+            _delegation_feed: delegation_feed,
             runtime_health,
             stop_spawn: Mutex::new(os_thread),
+            stop_wait: Mutex::new(runtime::SESSIONS_END_TIMEOUT),
             orchestrator,
             conversations: deps.conversations,
             conversation_writer: Mutex::new(()),
@@ -477,6 +645,7 @@ impl CortexApi {
             runtime_setup,
             setup_record: deps.setup_record,
             behaviors,
+            policy_storage: deps.policy_storage,
             _hook_trigger: hook_trigger,
             hooks,
             _idle_wake: idle_wake,
@@ -496,6 +665,24 @@ impl CortexApi {
             router: deps.router,
             approvals,
             transcripts: deps.transcripts,
+            collaboration: deps.collaboration,
+            collaboration_writer: Mutex::new(()),
+            collaboration_assets: deps.collaboration_assets,
+            snapshots: deps.snapshots,
+            project_scanner: deps.project_scanner,
+            project_context: deps.project_context,
+            local_repository: deps.local_repository,
+            github_links: deps.github_links,
+            usage: deps.usage,
+            _collaboration_wake: collaboration_wake,
+            collaborators,
+            code_graphs,
+            _graph_trigger: graph_trigger,
+            ponytails: ponytail::Ponytails::new(deps.ponytail),
+            browsers: browser::Browsers::new(deps.browser),
+            accounts,
+            _account_wake: account_wake,
+            account_monitor,
         }
     }
 
@@ -532,6 +719,9 @@ impl CortexApi {
             self.hooks.stop();
             self.idle_monitor.stop();
             self.supervisor.stop();
+            self.collaborators.stop();
+            self.account_monitor.stop();
+            self.code_graphs.stop(self);
         }
         let mut admission = self.admission();
         if admission.phase == CorePhase::Draining && next == CorePhase::Stopped {
@@ -563,6 +753,9 @@ impl CortexApi {
                 self.hooks.resume();
                 self.idle_monitor.resume();
                 self.supervisor.resume();
+                self.collaborators.resume();
+                self.account_monitor.resume();
+                self.code_graphs.resume();
             }
             CorePhase::Draining => {
                 self.verifications.stop_accepting();
@@ -570,8 +763,14 @@ impl CortexApi {
                 self.hooks.pause();
                 self.idle_monitor.pause();
                 self.supervisor.pause();
+                self.collaborators.pause();
+                self.account_monitor.pause();
+                // A Graphify process must not outlive the Core.
+                self.code_graphs.pause();
                 // An installer must not outlive the Core.
                 self.runtime_setup.shut_down(SETUP_SHUTDOWN_GRACE);
+                // Nor a browser session (WIT-59).
+                self.browsers.port.close_all(correlation_id);
             }
             CorePhase::Starting | CorePhase::Stopped => {}
         }

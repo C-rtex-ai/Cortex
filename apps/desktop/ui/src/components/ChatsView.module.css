@@ -1,0 +1,382 @@
+.chats {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* The list of chats: the group first, then one direct chat per Agent. */
+.list {
+  width: clamp(180px, 20vw, 240px);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 8px;
+  overflow: auto;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.section {
+  margin: 14px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-disabled);
+}
+
+.none {
+  margin: 4px 8px;
+  color: var(--text-disabled);
+}
+
+/* A chat: its picture, then its name and what goes on in it. */
+.entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.entry:hover {
+  background: var(--elevated);
+}
+
+.current,
+.current:hover {
+  background: var(--elevated);
+  box-shadow: inset 2px 0 0 var(--healthy);
+}
+
+.entryText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* An Agent's state, on the corner of its picture. */
+.picture {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+}
+
+.status {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: inline-flex;
+  padding: 2px;
+  background: var(--surface);
+}
+
+.entryName {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  font-weight: 600;
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.entryMeta {
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The conversation on screen. */
+.group,
+.direct {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.head {
+  height: 36px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.headMeta {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+}
+
+.notices {
+  flex: none;
+  padding: 8px 16px 0;
+}
+
+.empty {
+  flex: 1;
+  margin: 0;
+  padding: 24px 16px;
+  color: var(--text-disabled);
+}
+
+.posts {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 14px 16px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: auto;
+}
+
+/* One post: an Agent's on the left under its picture, the person's on the right. Posts of one run sit close. */
+.row {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: -6px;
+}
+
+.firstOfRun {
+  margin-top: 4px;
+}
+
+.mineRow {
+  justify-content: flex-end;
+}
+
+/* The column of pictures: empty past the first post of a run, so the bubbles line up. */
+.face {
+  flex: none;
+  width: 30px;
+}
+
+/*
+ * A speech bubble as in WhatsApp: as wide as its text, never more than about two thirds of the conversation, rounded,
+ * with a tail on the first post of a run pointing at its author.
+ */
+.post {
+  position: relative;
+  width: fit-content;
+  min-width: 64px;
+  max-width: min(65%, 620px);
+  padding: 6px 10px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--elevated);
+  overflow-wrap: anywhere;
+}
+
+.firstOfRun .post {
+  border-top-left-radius: 0;
+}
+
+.firstOfRun .post::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: -8px;
+  width: 8px;
+  height: 10px;
+  background: var(--border);
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+
+/* The person's own post: on the right, in the accent. */
+.mine {
+  border-color: color-mix(in srgb, var(--healthy) 45%, var(--border));
+  background: color-mix(in srgb, var(--healthy) 18%, var(--surface));
+}
+
+.firstOfRun .mine {
+  border-top-left-radius: var(--radius-md);
+  border-top-right-radius: 0;
+}
+
+.firstOfRun .mine::before {
+  left: auto;
+  right: -8px;
+  background: color-mix(in srgb, var(--healthy) 45%, var(--border));
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+
+/* Each Agent's name keeps its own tone, as in a WhatsApp group, so two agents read apart (WIT-58). */
+.post:not(.mine) .author {
+  color: var(--agent-tone, var(--healthy));
+}
+
+/* The orchestrator coordinates: its posts read apart from the workers'. */
+.orchestratorPost {
+  border-color: color-mix(in srgb, var(--healthy) 45%, var(--border));
+  background: color-mix(in srgb, var(--healthy) 8%, var(--surface));
+}
+
+.roleBadge {
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+/* A long answer reads as a few short blocks, one after the other. */
+.block + .block {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* A direct message between two Agents, shown so the person follows it. */
+.directPost {
+  border-style: dashed;
+  background: var(--elevated);
+}
+
+.meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 2px;
+  font-size: 11px;
+}
+
+.author {
+  font-weight: 600;
+  color: var(--healthy);
+}
+
+.mine .author {
+  color: var(--text);
+}
+
+.to {
+  color: var(--text-secondary);
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.time {
+  font-variant-numeric: tabular-nums;
+}
+.edited {
+  font-style: italic;
+}
+
+/* The files and tasks a post points at. */
+.references {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reference {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 6px;
+  border-left: 2px solid var(--healthy);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  font-size: 11px;
+}
+
+.missing {
+  border-left-color: var(--text-disabled);
+  color: var(--text-disabled);
+  text-decoration: line-through;
+}
+
+.referenceKind {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.referenceLabel {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+}
+
+.referenceDetail {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-secondary);
+}
+
+.text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.mention {
+  color: var(--healthy);
+  font-weight: 600;
+}
+
+.end {
+  flex: none;
+  height: 0;
+}
+
+/* A dictated post's voice clip (WIT-48), under its text. */
+.voice {
+  margin-top: 6px;
+}
+
+/* What changed in Chats, said once (WIT-48). */
+
+
+
+
+

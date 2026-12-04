@@ -3,6 +3,8 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   base: "./",
+  // ICONIFY_API_URL: where the tour loads its icons from (`components/Tour.tsx`).
+  envPrefix: ["VITE_", "ICONIFY_"],
   plugins: [react()],
   build: {
     outDir: "dist",

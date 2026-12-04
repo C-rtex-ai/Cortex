@@ -139,11 +139,21 @@ fn wait_for_turns(events: &Mutex<Vec<Event>>, turns: usize) {
         assert_eq!(
             count(events, "session.turn_failed"),
             0,
-            "a turn failed: {:?}",
-            events.lock().unwrap_or_else(PoisonError::into_inner).last()
+            "a turn failed: {}",
+            failure_of(events)
         );
         count(events, "session.turn_completed") >= turns
     });
+}
+
+/// What the first `session.turn_failed` says: its cause and message.
+fn failure_of(events: &Mutex<Vec<Event>>) -> String {
+    let events = events.lock().unwrap_or_else(PoisonError::into_inner);
+    events
+        .iter()
+        .find(|event| event.event_type == "session.turn_failed")
+        .map(|event| format!("{} - {}", event.payload["cause"], event.payload["message"]))
+        .unwrap_or_default()
 }
 
 fn stdout_lines(core: &RunningCore, agent: &cortex_application::Agent) -> Vec<String> {

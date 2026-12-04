@@ -2,90 +2,90 @@
 
 - RUNTIME · constant · L23-L23 — const RUNTIME: &str = "test-runtime";
 - TURN_RUNTIME · constant · L25-L25 — const TURN_RUNTIME: &str = "turn-runtime";
-- TOOLS · constant · L26-L58 — const TOOLS: [&str; 31] = [
-- Setup · struct · L62-L64 — struct Setup
-- new · function · L67-L71 — fn new() -> Self
-- data_dir · function · L73-L77 — fn data_dir(&self) -> PathBuf
-- project_dir · function · L79-L83 — fn project_dir(&self) -> PathBuf
-- configure · function · L86-L92 — fn configure(&self, mcp: Value)
-- options · function · L94-L98 — fn options(&self) -> BootOptions
-- boot · function · L100-L102 — fn boot(&self, fake: &Arc<FakeRuntime>) -> RunningCore
-- boot_with · function · L104-L110 — fn boot_with(&self, fakes: &[&Arc<FakeRuntime>]) -> RunningCore
-- user_token · function · L114-L117 — fn user_token(&self, core: &RunningCore) -> String
-- log_text · function · L119-L121 — fn log_text(&self) -> String
-- records · function · L124-L129 — fn records(&self) -> Vec<Value>
-- logged · function · L131-L136 — fn logged(&self, event: &str) -> Vec<Value>
-- events · function · L138-L143 — fn events(&self) -> Vec<String>
-- free_port · function · L147-L153 — fn free_port() -> u16
-- Server · struct · L156-L165 — struct Server
-- start · function · L168-L193 — fn start() -> Self
-- request · function · L196-L198 — fn request(&self) -> Request
-- authorized · function · L201-L203 — fn authorized(&self) -> Request
-- rpc_as · function · L206-L217 — fn rpc_as(&self, token: &str, method: &str, params: Value) -> Value
-- rpc · function · L219-L221 — fn rpc(&self, method: &str, params: Value) -> Value
-- call_as · function · L225-L242 — fn call_as(&self, token: &str, tool: &str, arguments: Value) -> ToolResult
-- ok · function · L245-L249 — fn ok(&self, tool: &str, arguments: Value) -> Value
-- fails · function · L252-L256 — fn fails(&self, tool: &str, arguments: Value) -> Value
-- create_agent · function · L259-L265 — fn create_agent(&self, project_id: &str, name: &str) -> String
-- project_id · function · L267-L274 — fn project_id(&self) -> String
-- ToolResult · struct · L277-L280 — struct ToolResult
-- NEXT_ID · constant · L284-L284 — static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-- rpc_request · function · L286-L293 — fn rpc_request(method: &str, params: Value) -> Value
-- Length · enum · L295-L300 — enum Length
-- Request · struct · L302-L308 — struct Request
-- post · function · L311-L321 — fn post(port: u16) -> Self
-- method · function · L323-L326 — fn method(mut self, method: &str) -> Self
-- path · function · L328-L331 — fn path(mut self, path: &str) -> Self
-- header · function · L334-L338 — fn header(mut self, name: &str, value: &str) -> Self
-- without · function · L340-L344 — fn without(mut self, name: &str) -> Self
-- bearer · function · L346-L348 — fn bearer(self, token: &str) -> Self
-- json · function · L350-L352 — fn json(self, body: &Value) -> Self
-- body · function · L354-L357 — fn body(mut self, body: Vec<u8>) -> Self
-- length · function · L359-L362 — fn length(mut self, length: Length) -> Self
-- bytes · function · L364-L380 — fn bytes(&self) -> Vec<u8>
-- send · function · L382-L384 — fn send(&self, port: u16) -> Reply
-- Reply · struct · L387-L391 — struct Reply
-- header · function · L394-L399 — fn header(&self, name: &str) -> Option<&str>
-- json · function · L401-L403 — fn json(&self) -> Value
-- error · function · L405-L407 — fn error(&self) -> Value
-- connect · function · L410-L419 — fn connect(port: u16) -> TcpStream
-- exchange · function · L423-L427 — fn exchange(port: u16, bytes: &[u8]) -> Reply
-- read_reply · function · L429-L433 — fn read_reply(stream: &mut TcpStream) -> Reply
-- parse_reply · function · L435-L466 — fn parse_reply(raw: &[u8]) -> Reply
-- serves_the_mcp_lifecycle_and_stops_with_the_core · function · L471-L556 — fn serves_the_mcp_lifecycle_and_stops_with_the_core()
-- a_port_in_use_leaves_the_core_running_without_mcp · function · L559-L604 — fn a_port_in_use_leaves_the_core_running_without_mcp()
-- an_invalid_token_record_leaves_the_core_running_without_mcp_and_the_port_free · function · L607-L638 — fn an_invalid_token_record_leaves_the_core_running_without_mcp_and_the_port_free()
-- a_boot_that_fails_before_ready_does_not_leave_the_port_bound · function · L641-L657 — fn a_boot_that_fails_before_ready_does_not_leave_the_port_bound()
-- the_server_can_be_turned_off · function · L660-L674 — fn the_server_can_be_turned_off()
-- port_of · function · L676-L685 — fn port_of(core: &RunningCore) -> u16
-- ping_status · function · L687-L693 — fn ping_status(port: u16, token: &str) -> u16
-- the_user_token_and_its_switch_survive_a_restart · function · L696-L711 — fn the_user_token_and_its_switch_survive_a_restart()
-- the_user_token_is_sealed_off_until_turned_on_and_retired_by_a_new_one · function · L716-L744 — fn the_user_token_is_sealed_off_until_turned_on_and_retired_by_a_new_one()
-- a_token_in_the_clear_is_sealed_and_turned_off_at_the_next_start · function · L749-L772 — fn a_token_in_the_clear_is_sealed_and_turned_off_at_the_next_start()
-- a_call_without_a_valid_credential_is_refused_with_a_challenge · function · L777-L843 — fn a_call_without_a_valid_credential_is_refused_with_a_challenge()
-- the_credential_of_a_session_reads_but_cannot_administer_and_dies_with_its_session · function · L846-L969 — fn the_credential_of_a_session_reads_but_cannot_administer_and_dies_with_its_session()
-- a_host_or_origin_that_is_not_local_is_refused_before_anything_else · function · L974-L1025 — fn a_host_or_origin_that_is_not_local_is_refused_before_anything_else()
-- only_post_to_the_mcp_path_is_served · function · L1028-L1061 — fn only_post_to_the_mcp_path_is_served()
-- the_content_type_and_the_length_of_the_body_are_checked_in_order · function · L1064-L1115 — fn the_content_type_and_the_length_of_the_body_are_checked_in_order()
-- a_body_over_1_mib_is_refused_without_being_read_and_the_server_goes_on · function · L1118-L1143 — fn a_body_over_1_mib_is_refused_without_being_read_and_the_server_goes_on()
-- a_body_cut_short_is_answered_400 · function · L1146-L1162 — fn a_body_cut_short_is_answered_400()
-- a_client_that_expects_100_continue_gets_it_before_sending_its_body · function · L1165-L1186 — fn a_client_that_expects_100_continue_gets_it_before_sending_its_body()
-- malformed_http_is_refused_and_never_takes_the_server_down · function · L1189-L1230 — fn malformed_http_is_refused_and_never_takes_the_server_down()
-- protocol_errors_are_json_rpc_errors_over_http_200 · function · L1235-L1269 — fn protocol_errors_are_json_rpc_errors_over_http_200()
-- initialize_negotiates_the_protocol_version · function · L1272-L1286 — fn initialize_negotiates_the_protocol_version()
-- notifications_and_responses_of_the_client_get_202_and_nothing_else · function · L1289-L1301 — fn notifications_and_responses_of_the_client_get_202_and_nothing_else()
-- arguments_that_do_not_match_the_schema_are_tool_errors_naming_the_field · function · L1304-L1361 — fn arguments_that_do_not_match_the_schema_are_tool_errors_naming_the_field()
-- the_tools_have_the_effect_of_the_use_cases_they_call · function · L1366-L1470 — fn the_tools_have_the_effect_of_the_use_cases_they_call()
-- a_failed_use_case_is_a_structured_error_of_the_right_kind · function · L1473-L1540 — fn a_failed_use_case_is_a_structured_error_of_the_right_kind()
-- poll_agent_events_follows_a_cursor · function · L1543-L1637 — fn poll_agent_events_follows_a_cursor()
-- idle_and_slow_connections_do_not_delay_other_requests · function · L1642-L1666 — fn idle_and_slow_connections_do_not_delay_other_requests()
-- a_process_started_during_a_request_does_not_hold_its_connection_open · function · L1672-L1703 — fn a_process_started_during_a_request_does_not_hold_its_connection_open()
-- concurrent_calls_all_succeed · function · L1706-L1726 — fn concurrent_calls_all_succeed()
-- idle_sockets_without_a_credential_cannot_keep_a_client_out · function · L1729-L1744 — fn idle_sockets_without_a_credential_cannot_keep_a_client_out()
-- the_33rd_connection_is_told_to_come_back_once_32_authenticated_calls_hold_the_slots · function · L1747-L1786 — fn the_33rd_connection_is_told_to_come_back_once_32_authenticated_calls_hold_the_slots()
-- assert_closed_by_the_server · function · L1791-L1801 — fn assert_closed_by_the_server(stream: &mut TcpStream)
-- shutdown_closes_idle_connections_and_waits_for_every_thread · function · L1804-L1833 — fn shutdown_closes_idle_connections_and_waits_for_every_thread()
-- shutdown_does_not_wait_for_the_client_of_a_call_in_flight · function · L1836-L1912 — fn shutdown_does_not_wait_for_the_client_of_a_call_in_flight()
-- shutdown_is_idempotent_with_the_server_running · function · L1915-L1927 — fn shutdown_is_idempotent_with_the_server_running()
-- interrupt_agent_is_unsupported_without_the_capability_and_interrupts_with_it · function · L1930-L1974 — fn interrupt_agent_is_unsupported_without_the_capability_and_interrupts_with_it()
-- list_runtimes_shows_what_each_runtime_declares_and_its_health · function · L1977-L2006 — fn list_runtimes_shows_what_each_runtime_declares_and_its_health()
+- TOOLS · constant · L26-L66 — const TOOLS: [&str; 39] = [
+- Setup · struct · L70-L72 — struct Setup
+- new · function · L75-L79 — fn new() -> Self
+- data_dir · function · L81-L85 — fn data_dir(&self) -> PathBuf
+- project_dir · function · L87-L91 — fn project_dir(&self) -> PathBuf
+- configure · function · L94-L100 — fn configure(&self, mcp: Value)
+- options · function · L102-L106 — fn options(&self) -> BootOptions
+- boot · function · L108-L110 — fn boot(&self, fake: &Arc<FakeRuntime>) -> RunningCore
+- boot_with · function · L112-L118 — fn boot_with(&self, fakes: &[&Arc<FakeRuntime>]) -> RunningCore
+- user_token · function · L122-L125 — fn user_token(&self, core: &RunningCore) -> String
+- log_text · function · L127-L129 — fn log_text(&self) -> String
+- records · function · L132-L137 — fn records(&self) -> Vec<Value>
+- logged · function · L139-L144 — fn logged(&self, event: &str) -> Vec<Value>
+- events · function · L146-L151 — fn events(&self) -> Vec<String>
+- free_port · function · L155-L161 — fn free_port() -> u16
+- Server · struct · L164-L173 — struct Server
+- start · function · L176-L201 — fn start() -> Self
+- request · function · L204-L206 — fn request(&self) -> Request
+- authorized · function · L209-L211 — fn authorized(&self) -> Request
+- rpc_as · function · L214-L225 — fn rpc_as(&self, token: &str, method: &str, params: Value) -> Value
+- rpc · function · L227-L229 — fn rpc(&self, method: &str, params: Value) -> Value
+- call_as · function · L233-L250 — fn call_as(&self, token: &str, tool: &str, arguments: Value) -> ToolResult
+- ok · function · L253-L257 — fn ok(&self, tool: &str, arguments: Value) -> Value
+- fails · function · L260-L264 — fn fails(&self, tool: &str, arguments: Value) -> Value
+- create_agent · function · L267-L273 — fn create_agent(&self, project_id: &str, name: &str) -> String
+- project_id · function · L275-L282 — fn project_id(&self) -> String
+- ToolResult · struct · L285-L288 — struct ToolResult
+- NEXT_ID · constant · L292-L292 — static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+- rpc_request · function · L294-L301 — fn rpc_request(method: &str, params: Value) -> Value
+- Length · enum · L303-L308 — enum Length
+- Request · struct · L310-L316 — struct Request
+- post · function · L319-L329 — fn post(port: u16) -> Self
+- method · function · L331-L334 — fn method(mut self, method: &str) -> Self
+- path · function · L336-L339 — fn path(mut self, path: &str) -> Self
+- header · function · L342-L346 — fn header(mut self, name: &str, value: &str) -> Self
+- without · function · L348-L352 — fn without(mut self, name: &str) -> Self
+- bearer · function · L354-L356 — fn bearer(self, token: &str) -> Self
+- json · function · L358-L360 — fn json(self, body: &Value) -> Self
+- body · function · L362-L365 — fn body(mut self, body: Vec<u8>) -> Self
+- length · function · L367-L370 — fn length(mut self, length: Length) -> Self
+- bytes · function · L372-L388 — fn bytes(&self) -> Vec<u8>
+- send · function · L390-L392 — fn send(&self, port: u16) -> Reply
+- Reply · struct · L395-L399 — struct Reply
+- header · function · L402-L407 — fn header(&self, name: &str) -> Option<&str>
+- json · function · L409-L411 — fn json(&self) -> Value
+- error · function · L413-L415 — fn error(&self) -> Value
+- connect · function · L418-L427 — fn connect(port: u16) -> TcpStream
+- exchange · function · L431-L435 — fn exchange(port: u16, bytes: &[u8]) -> Reply
+- read_reply · function · L437-L441 — fn read_reply(stream: &mut TcpStream) -> Reply
+- parse_reply · function · L443-L474 — fn parse_reply(raw: &[u8]) -> Reply
+- serves_the_mcp_lifecycle_and_stops_with_the_core · function · L479-L564 — fn serves_the_mcp_lifecycle_and_stops_with_the_core()
+- a_port_in_use_leaves_the_core_running_without_mcp · function · L567-L612 — fn a_port_in_use_leaves_the_core_running_without_mcp()
+- an_invalid_token_record_leaves_the_core_running_without_mcp_and_the_port_free · function · L615-L646 — fn an_invalid_token_record_leaves_the_core_running_without_mcp_and_the_port_free()
+- a_boot_that_fails_before_ready_does_not_leave_the_port_bound · function · L649-L665 — fn a_boot_that_fails_before_ready_does_not_leave_the_port_bound()
+- the_server_can_be_turned_off · function · L668-L682 — fn the_server_can_be_turned_off()
+- port_of · function · L684-L693 — fn port_of(core: &RunningCore) -> u16
+- ping_status · function · L695-L701 — fn ping_status(port: u16, token: &str) -> u16
+- the_user_token_and_its_switch_survive_a_restart · function · L704-L719 — fn the_user_token_and_its_switch_survive_a_restart()
+- the_user_token_is_sealed_off_until_turned_on_and_retired_by_a_new_one · function · L724-L752 — fn the_user_token_is_sealed_off_until_turned_on_and_retired_by_a_new_one()
+- a_token_in_the_clear_is_sealed_and_turned_off_at_the_next_start · function · L757-L780 — fn a_token_in_the_clear_is_sealed_and_turned_off_at_the_next_start()
+- a_call_without_a_valid_credential_is_refused_with_a_challenge · function · L785-L851 — fn a_call_without_a_valid_credential_is_refused_with_a_challenge()
+- the_credential_of_a_session_reads_but_cannot_administer_and_dies_with_its_session · function · L854-L977 — fn the_credential_of_a_session_reads_but_cannot_administer_and_dies_with_its_session()
+- a_host_or_origin_that_is_not_local_is_refused_before_anything_else · function · L982-L1033 — fn a_host_or_origin_that_is_not_local_is_refused_before_anything_else()
+- only_post_to_the_mcp_path_is_served · function · L1036-L1069 — fn only_post_to_the_mcp_path_is_served()
+- the_content_type_and_the_length_of_the_body_are_checked_in_order · function · L1072-L1123 — fn the_content_type_and_the_length_of_the_body_are_checked_in_order()
+- a_body_over_1_mib_is_refused_without_being_read_and_the_server_goes_on · function · L1126-L1151 — fn a_body_over_1_mib_is_refused_without_being_read_and_the_server_goes_on()
+- a_body_cut_short_is_answered_400 · function · L1154-L1170 — fn a_body_cut_short_is_answered_400()
+- a_client_that_expects_100_continue_gets_it_before_sending_its_body · function · L1173-L1194 — fn a_client_that_expects_100_continue_gets_it_before_sending_its_body()
+- malformed_http_is_refused_and_never_takes_the_server_down · function · L1197-L1238 — fn malformed_http_is_refused_and_never_takes_the_server_down()
+- protocol_errors_are_json_rpc_errors_over_http_200 · function · L1243-L1277 — fn protocol_errors_are_json_rpc_errors_over_http_200()
+- initialize_negotiates_the_protocol_version · function · L1280-L1294 — fn initialize_negotiates_the_protocol_version()
+- notifications_and_responses_of_the_client_get_202_and_nothing_else · function · L1297-L1309 — fn notifications_and_responses_of_the_client_get_202_and_nothing_else()
+- arguments_that_do_not_match_the_schema_are_tool_errors_naming_the_field · function · L1312-L1369 — fn arguments_that_do_not_match_the_schema_are_tool_errors_naming_the_field()
+- the_tools_have_the_effect_of_the_use_cases_they_call · function · L1374-L1478 — fn the_tools_have_the_effect_of_the_use_cases_they_call()
+- a_failed_use_case_is_a_structured_error_of_the_right_kind · function · L1481-L1548 — fn a_failed_use_case_is_a_structured_error_of_the_right_kind()
+- poll_agent_events_follows_a_cursor · function · L1551-L1645 — fn poll_agent_events_follows_a_cursor()
+- idle_and_slow_connections_do_not_delay_other_requests · function · L1650-L1674 — fn idle_and_slow_connections_do_not_delay_other_requests()
+- a_process_started_during_a_request_does_not_hold_its_connection_open · function · L1680-L1711 — fn a_process_started_during_a_request_does_not_hold_its_connection_open()
+- concurrent_calls_all_succeed · function · L1714-L1734 — fn concurrent_calls_all_succeed()
+- idle_sockets_without_a_credential_cannot_keep_a_client_out · function · L1737-L1752 — fn idle_sockets_without_a_credential_cannot_keep_a_client_out()
+- the_33rd_connection_is_told_to_come_back_once_32_authenticated_calls_hold_the_slots · function · L1755-L1794 — fn the_33rd_connection_is_told_to_come_back_once_32_authenticated_calls_hold_the_slots()
+- assert_closed_by_the_server · function · L1799-L1809 — fn assert_closed_by_the_server(stream: &mut TcpStream)
+- shutdown_closes_idle_connections_and_waits_for_every_thread · function · L1812-L1841 — fn shutdown_closes_idle_connections_and_waits_for_every_thread()
+- shutdown_does_not_wait_for_the_client_of_a_call_in_flight · function · L1844-L1920 — fn shutdown_does_not_wait_for_the_client_of_a_call_in_flight()
+- shutdown_is_idempotent_with_the_server_running · function · L1923-L1935 — fn shutdown_is_idempotent_with_the_server_running()
+- interrupt_agent_is_unsupported_without_the_capability_and_interrupts_with_it · function · L1938-L1982 — fn interrupt_agent_is_unsupported_without_the_capability_and_interrupts_with_it()
+- list_runtimes_shows_what_each_runtime_declares_and_its_health · function · L1985-L2014 — fn list_runtimes_shows_what_each_runtime_declares_and_its_health()

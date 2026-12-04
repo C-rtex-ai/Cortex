@@ -9,9 +9,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use cortex_application::{ApiDependencies, CortexApi, McpAccess, OrchestrationConfig};
+use cortex_application::{
+    ACCOUNT_TICK, AccountDriver, AccountsDeps, ApiDependencies, CortexApi, McpAccess,
+    OrchestrationConfig,
+};
+use cortex_application::{GitHubDeps, GitHubService, IdentityDeps, IdentityService, UsageMonitor};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::error::{CortexError, ErrorCategory};
+use cortex_domain::github::GitHubTokenStore;
+use cortex_domain::identity::SessionStore;
 use cortex_domain::ids::{CorrelationId, ProjectId, RuntimeId};
 use cortex_domain::lifecycle::CorePhase;
 use cortex_domain::permission::BasicPermissions;
@@ -24,26 +30,45 @@ use cortex_domain::runtime::{AgentRuntime, RUNTIME_CONTRACT_VERSION};
 use cortex_domain::scheduler::ParallelLimits;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::setup::{CommandPort, ExecutableLocator};
+use cortex_domain::usage::UsageSource;
+use cortex_infrastructure::accounts::{
+    AccountMachine, ClaudeAccounts, CodexAccounts, ConsoleWindow, FileAccountRepository,
+    HttpsAccounts,
+};
 use cortex_infrastructure::artifacts::FsOutputSealer;
+use cortex_infrastructure::browser::SystemBrowser;
 use cortex_infrastructure::clock::SystemClock;
+use cortex_infrastructure::collaboration::CollaborationFiles;
 use cortex_infrastructure::commands::SystemCommands;
+use cortex_infrastructure::config::LoggingConfig;
 use cortex_infrastructure::config::{self, CONFIG_RECORD, CortexConfig, McpConfig};
-use cortex_infrastructure::dirs::{CortexDirs, DATA_DIR_ENV};
+use cortex_infrastructure::dirs::{CortexDirs, DATA_DIR_ENV, DataDirSource};
 use cortex_infrastructure::event_bus::InMemoryEventBus;
 use cortex_infrastructure::filesystem::{LocalFilesystem, PartialWrites, remove_partial_writes};
+use cortex_infrastructure::github_api::GitHubHttp;
+use cortex_infrastructure::github_store::{FileGitHubTokenStore, MemoryGitHubTokenStore};
+use cortex_infrastructure::identity_store::{FileSessionStore, MemorySessionStore};
 use cortex_infrastructure::ids::UuidV7Ids;
 use cortex_infrastructure::instance_lock::InstanceLock;
 use cortex_infrastructure::jitter::SystemJitter;
 use cortex_infrastructure::locator::SystemLocator;
 use cortex_infrastructure::logger::FileLogger;
+use cortex_infrastructure::loopback::LoopbackListener;
 use cortex_infrastructure::oauth_store::FileOAuthStore;
+pub use cortex_infrastructure::onboarding::{
+    Change as OnboardingChange, OnboardingStore, OnboardingView,
+};
 use cortex_infrastructure::planner::{PLAN_TIMEOUT, RuntimePlanner};
 use cortex_infrastructure::policies;
 pub use cortex_infrastructure::preferences::{AppPreferences, PreferencesStore};
-pub use cortex_infrastructure::beta_access::BetaAccessStore;
+pub use cortex_infrastructure::beta_access::{
+    BetaAccessStore, verify_with_service as verify_beta_access_token,
+};
+pub use cortex_infrastructure::speech;
 use cortex_infrastructure::processes::{self, LocalProcesses};
+use cortex_infrastructure::project_scan::FsProjectScanner;
 use cortex_infrastructure::repositories::{
-    self, FileAgentRepository, FileMessageRepository, FileObjectiveRepository,
+    self, FileAgentRepository, FileMessageRepository, FileObjectiveRepository, FileProjectContext,
     FileProjectRepository, FileProposalRepository, FileSettings, FileSetupRecord,
     FileSkillApprovals, ObjectivesMigration,
 };
@@ -51,17 +76,27 @@ use cortex_infrastructure::router::KevRouter;
 use cortex_infrastructure::runtimes::StaticRuntimeRegistry;
 use cortex_infrastructure::secrets::{self, FileUserTokenStore, MCP_RECORD, RandomSecrets};
 use cortex_infrastructure::skills::FileSkillSource;
+use cortex_infrastructure::snapshots::FileSnapshots;
 pub use cortex_infrastructure::startup::LaunchAtSignIn;
 use cortex_infrastructure::storage::FileStorage;
+use cortex_infrastructure::avatar::HttpAvatars;
+use cortex_infrastructure::supabase_auth::SupabaseAuth;
 use cortex_infrastructure::transcripts::FileTranscripts;
+use cortex_infrastructure::usage::{
+    AntigravityUsage, Attachment, ClaudeCodeUsage, CodexUsage, CursorUsage, PROBE_CANCELLED,
+    ProbeOutcome, ProbeSessions, StatusLineProbe,
+};
 use cortex_infrastructure::verification::SystemVerificationCommands;
 use cortex_infrastructure::workspaces;
 pub use cortex_infrastructure::workspaces::WorkspaceHistory;
 use cortex_infrastructure::worktrees::GitWorkspaces;
 use cortex_mcp::{McpListener, McpServer};
+use cortex_runtime_antigravity::AntigravityRuntime;
 use cortex_runtime_claude_code::ClaudeCodeRuntime;
 use cortex_runtime_codex::CodexRuntime;
-use cortex_runtime_opencode::OpenCodeRuntime;
+use cortex_runtime_cursor::CursorRuntime;
+use cortex_runtime_kilo::{KiloRuntime, KiloUsage};
+use cortex_runtime_opencode::{OpenCodeRuntime, OpenCodeUsage};
 
 const MODULE: &str = "bootstrap";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -87,7 +122,22 @@ pub struct RuntimeContext<'a> {
 /// Starts the Core with the production runtimes: Claude Code (ADR 0003),
 /// Codex and OpenCode (ADR 0009).
 pub fn start(options: BootOptions) -> Result<RunningCore, CortexError> {
-    start_with(options, production_runtimes)
+    boot(options, production_runtimes, user_home())
+}
+
+/// `start` without the user's home: the production runtimes, but no skills read
+/// from `~/.claude/skills` and the like. For hosts that must not depend on the
+/// machine they run on, such as the desktop's own tests.
+pub fn start_isolated(options: BootOptions) -> Result<RunningCore, CortexError> {
+    boot(options, production_runtimes, None)
+}
+
+/// The user's home folder, where other tools keep their skills (ADR 0043).
+fn user_home() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Moves the `config.json` of the data directory `options` names aside, as
@@ -118,6 +168,56 @@ pub fn set_aside_config(options: &BootOptions) -> Result<PathBuf, CortexError> {
     Ok(aside)
 }
 
+/// Moves aside, as `<name>.json.corrupt` (over an older one), every record of
+/// the data directory `options` names that is not a JSON object, so the next
+/// start goes on without what it held and the user keeps the file (QA B-06).
+/// `config.json` has its own reset ([`set_aside_config`]). Returns where they
+/// went; finding none is an error, so the start would fail the same way.
+pub fn set_aside_corrupt_records(options: &BootOptions) -> Result<Vec<PathBuf>, CortexError> {
+    let correlation_id = CorrelationId::generate(&UuidV7Ids);
+    let dirs = CortexDirs::discover(options.data_dir.clone(), &correlation_id)?;
+    let failed = |path: &Path, error: std::io::Error| {
+        CortexError::new(
+            "storage.set_aside_failed",
+            ErrorCategory::Integration,
+            format!("{} could not be moved aside", path.display()),
+            &correlation_id,
+        )
+        .with_remediation("Close any program that has the file open, or rename it yourself.")
+        .with_cause(error)
+    };
+    let config = format!("{CONFIG_RECORD}.json");
+    let mut moved = Vec::new();
+    let entries = fs::read_dir(dirs.data_dir()).map_err(|error| failed(dirs.data_dir(), error))?;
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let is_record = path.is_file()
+            && path.extension().is_some_and(|extension| extension == "json")
+            && path.file_name().is_some_and(|name| *name != *config);
+        if !is_record {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        if cortex_infrastructure::storage::is_json_object(&bytes) {
+            continue;
+        }
+        let aside = path.with_extension("json.corrupt");
+        fs::rename(&path, &aside).map_err(|error| failed(&path, error))?;
+        moved.push(aside);
+    }
+    if moved.is_empty() {
+        return Err(CortexError::new(
+            "storage.nothing_to_set_aside",
+            ErrorCategory::Internal,
+            format!("No damaged record was found in {}", dirs.data_dir().display()),
+            &correlation_id,
+        )
+        .with_remediation("Fix the record named in the error by hand, or restore it from a backup."));
+    }
+    Ok(moved)
+}
+
 /// The adapters production registers. A runtime that is not installed is
 /// still registered: its health says so and an Agent's start fails, never the
 /// Core (I-L5). Each takes `runtimes.<id>.executable` from the configuration.
@@ -145,6 +245,21 @@ pub fn production_runtimes(context: &RuntimeContext<'_>) -> Vec<Arc<dyn AgentRun
         Arc::new(
             OpenCodeRuntime::new(processes(), executable(cortex_runtime_opencode::RUNTIME_ID))
                 .with_locator(locator()),
+        ),
+        Arc::new(
+            KiloRuntime::new(processes(), executable(cortex_runtime_kilo::RUNTIME_ID))
+                .with_locator(locator()),
+        ),
+        Arc::new(
+            CursorRuntime::new(processes(), executable(cortex_runtime_cursor::RUNTIME_ID))
+                .with_locator(locator()),
+        ),
+        Arc::new(
+            AntigravityRuntime::new(
+                processes(),
+                executable(cortex_runtime_antigravity::RUNTIME_ID),
+            )
+            .with_locator(locator()),
         ),
     ]
 }
@@ -209,6 +324,16 @@ fn warn_about_verifications(
 pub fn start_with(
     options: BootOptions,
     runtimes: impl FnOnce(&RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>>,
+) -> Result<RunningCore, CortexError> {
+    boot(options, runtimes, None)
+}
+
+/// `start_with`, and the home folder whose skills folders are read too: only
+/// the real start has one, so a test never reads the machine's skills.
+fn boot(
+    options: BootOptions,
+    runtimes: impl FnOnce(&RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>>,
+    user_home: Option<PathBuf>,
 ) -> Result<RunningCore, CortexError> {
     let clock: Arc<dyn ClockPort> = Arc::new(SystemClock);
     let ids: Arc<dyn IdPort> = Arc::new(UuidV7Ids);
@@ -300,7 +425,7 @@ pub fn start_with(
     }
 
     let secrets = Arc::new(RandomSecrets);
-    let mcp = prepare_mcp(
+    let (mcp, mut mcp_notice) = prepare_mcp(
         &loaded.config.mcp,
         &storage,
         secrets.as_ref(),
@@ -360,7 +485,9 @@ pub fn start_with(
             );
         }
         supported
-    });
+    })
+    .collect::<Vec<_>>();
+    let usage_runtimes = adapters.clone();
     let runtimes: Arc<dyn RuntimeRegistryPort> = Arc::new(StaticRuntimeRegistry::new(adapters));
     // Claude Code is the reference runtime (Plan D-01).
     let planner = RuntimePlanner::new(
@@ -376,8 +503,39 @@ pub fn start_with(
     let orchestrator = &loaded.config.orchestrator;
     let projects = Arc::new(FileProjectRepository::new(storage.clone()));
     let commands: Arc<dyn CommandPort> = Arc::new(SystemCommands::new(Arc::clone(&locator)));
+    // Graphify, through the same runner (WIT-58, ADR 0057).
+    let code_graph = Arc::new(cortex_infrastructure::code_graph::GraphifyCli::new(
+        Arc::clone(&commands),
+        Arc::clone(&locator),
+        Arc::clone(&filesystem),
+    ));
+    // Ponytail's files and the Obscura browser (WIT-59, ADR 0058). Obscura
+    // lives in the user's data directory, like Whisper, whatever workspace
+    // is open: one install, not one per workspace.
+    let ponytail = Arc::new(cortex_infrastructure::ponytail::PonytailFiles::new(Arc::clone(&locator)));
+    let tools_dir = CortexDirs::default_data_dir(&correlation_id)
+        .unwrap_or_else(|_| dirs.data_dir().to_path_buf())
+        .join("tools");
+    let browser = Arc::new(cortex_infrastructure::obscura::ObscuraBrowser::new(
+        tools_dir.join("obscura"),
+        Arc::clone(&processes),
+        Arc::clone(&commands),
+        Arc::clone(&clock),
+        Arc::clone(&ids),
+    ));
     // The worktrees of isolated Tasks (ADR 0027), under the data directory.
-    let worktrees = GitWorkspaces::new(dirs.worktrees_dir(), Arc::clone(&commands), locator);
+    let worktrees = GitWorkspaces::new(
+        dirs.worktrees_dir(),
+        Arc::clone(&commands),
+        Arc::clone(&locator),
+    );
+    // The read-only look at a project's folder (session 04, ADR 0039): its
+    // Git runs through the same runner, hooks off.
+    let project_scanner = Arc::new(FsProjectScanner::new(
+        Arc::clone(&commands),
+        locator,
+        &dirs.worktrees_dir(),
+    ));
     // KEV-4B when `router` is configured (S13.1, ADR 0030); it starts loading
     // only once Automatic Decisions is on.
     let router: Arc<dyn ModelRouterPort> = match &loaded.config.router {
@@ -387,7 +545,46 @@ pub fn start_with(
         )),
         None => Arc::new(NoRouter),
     };
+    let collaboration_files =
+        CollaborationFiles::new(Arc::clone(&filesystem), dirs.data_dir(), command_dir());
+    // Accounts of Claude Code and Codex (WIT-60, ADR 0059): the person's own,
+    // one set for every workspace, unless the data directory was pinned.
+    // shortcut: two Cortex on two workspaces write the same record, the last
+    // change winning; a lock of its own when people run that way.
+    let accounts_dir = match dirs.source() {
+        DataDirSource::Explicit | DataDirSource::Environment => dirs.data_dir().to_path_buf(),
+        DataDirSource::Remembered | DataDirSource::Default => {
+            CortexDirs::default_data_dir(&correlation_id)
+                .unwrap_or_else(|_| dirs.data_dir().to_path_buf())
+        }
+    };
+    let accounts = account_deps(
+        accounts_dir,
+        user_home.as_deref(),
+        &usage_runtimes,
+        &commands,
+        &filesystem,
+    );
+    // The Usage Monitor (ADR 0042) is no use case of the Core: it reads the
+    // CLIs of the registered runtimes and knows no Agent or Session. The Core
+    // hands it what each turn used (ADR 0047).
+    let probes = Arc::new(ProbeSessions::default());
+    let usage = usage_monitor(
+        &usage_runtimes,
+        &commands,
+        &filesystem,
+        usage_dir(&dirs, user_home.as_deref()),
+        user_home.as_deref(),
+        &probes,
+        accounts
+            .drivers
+            .iter()
+            .find(|driver| driver.runtime_id() == cortex_runtime_claude_code::RUNTIME_ID)
+            .cloned(),
+        (&clock, &ids, &log),
+    );
     let api = CortexApi::new(ApiDependencies {
+        accounts,
         log: log.clone(),
         ids: ids.clone(),
         clock,
@@ -406,7 +603,7 @@ pub fn start_with(
                     .map(|n| n as usize),
             },
         },
-        skill_source: Arc::new(FileSkillSource::new(dirs.skills_dir())),
+        skill_source: Arc::new(FileSkillSource::new(dirs.skills_dir()).with_user_home(user_home.clone())),
         skill_approvals: Arc::new(FileSkillApprovals::new(storage.clone())),
         commands,
         setup_record: Arc::new(FileSetupRecord::new(storage.clone())),
@@ -419,6 +616,23 @@ pub fn start_with(
         jitter: Arc::new(SystemJitter),
         settings: Arc::new(FileSettings::new(storage.clone())),
         router: Arc::clone(&router),
+        collaboration: Arc::new(repositories::FileCollaborationRepository::new(
+            storage.clone(),
+        )),
+        collaboration_assets: Arc::new(collaboration_files),
+        snapshots: Arc::new(FileSnapshots::new(dirs.snapshots_dir())),
+        project_scanner: project_scanner.clone(),
+        // The same runner reads the working tree, the history and the remotes (session 06, ADR 0041).
+        local_repository: project_scanner,
+        github_links: Arc::new(repositories::FileGitHubLinks::new(storage.clone())),
+        usage: Arc::clone(&usage),
+        code_graph,
+        ponytail,
+        browser,
+        project_context: Arc::new(FileProjectContext::new(
+            storage.clone(),
+            dirs.data_dir().join("project-context"),
+        )),
         transcripts: Arc::new(FileTranscripts::new(
             dirs.data_dir().join("transcripts"),
             log.clone(),
@@ -435,6 +649,7 @@ pub fn start_with(
         mcp: mcp_access,
         hooks,
         behaviors,
+        policy_storage: storage.clone(),
         verification: loaded
             .config
             .verification
@@ -455,6 +670,9 @@ pub fn start_with(
     // Before recovery reads the Objectives: those written before conversations get one.
     api.adopt_unassigned_objectives(&correlation_id)?;
     api.recover(&correlation_id)?;
+    // Collaboration is always on: its skill is verified and set up for every
+    // project, here at each start, which a switch of workspace also does.
+    api.keep_collaboration_on_all(&correlation_id);
     api.advance_lifecycle(CorePhase::Ready, &correlation_id)?;
     // In the background: a missing or slow runtime never delays the boot.
     api.refresh_runtime_health();
@@ -480,6 +698,11 @@ pub fn start_with(
                     &cause,
                     None,
                 );
+                mcp_notice = Some(McpNotice {
+                    code: "mcp.accept_thread_failed",
+                    message: format!("The MCP server could not start serving on port {port}: {cause}"),
+                    remediation: Some("Restart Cortex.".to_owned()),
+                });
                 None
             }
         }
@@ -492,7 +715,310 @@ pub fn start_with(
         mcp,
         log,
         router,
+        usage,
+        probes,
+        user_home,
+        mcp_notice,
     })
+}
+
+/// Where the Claude Code bridge and its snapshot live, under the data
+/// directory.
+const USAGE_DIR: &str = "usage";
+
+/// Where the status-line bridges and their snapshots live. The CLIs' settings
+/// name one bridge path for the whole user, so it must not follow the workspace
+/// the Core opened (its `.cortex` folder, remembered or chosen in Settings):
+/// the per-user data directory keeps it. A Core without the user's home (a
+/// test) or pinned by `CORTEX_DATA_DIR` shares nothing: it keeps its own, and
+/// leaves the CLIs' settings to the bridge already there (QA B-01).
+fn usage_dir(dirs: &CortexDirs, user_home: Option<&Path>) -> PathBuf {
+    let shared = user_home.is_some() && dirs.source() != DataDirSource::Environment;
+    let per_user = || {
+        let correlation_id = CorrelationId::generate(&UuidV7Ids);
+        CortexDirs::default_data_dir(&correlation_id).ok()
+    };
+    shared
+        .then(per_user)
+        .flatten()
+        .unwrap_or_else(|| dirs.data_dir().to_path_buf())
+        .join(USAGE_DIR)
+}
+
+/// Whether the status line of a CLI now runs this Core's bridge; why not
+/// reaches the log.
+fn status_line_attached(
+    attached: Result<Attachment, CortexError>,
+    log: &Arc<dyn LogPort>,
+    correlation_id: &CorrelationId,
+) -> bool {
+    let record = match attached {
+        Ok(Attachment::Attached) => return true,
+        Ok(Attachment::Elsewhere(script)) => LogRecord::new(
+            LogLevel::Warn,
+            MODULE,
+            "usage.bridge_owned_elsewhere",
+            correlation_id,
+        )
+        .field("bridge", script),
+        Err(error) => LogRecord::new(
+            LogLevel::Warn,
+            MODULE,
+            "usage.bridge_settings_not_written",
+            correlation_id,
+        )
+        .field("message", error.message()),
+    };
+    log.log(record);
+    false
+}
+
+/// Gives Claude Code and Antigravity back the status lines they had before
+/// Cortex attached its bridges: the uninstaller runs this (QA B-01). A status
+/// line that runs anything else is left as it is.
+pub fn release_status_lines() -> Result<(), CortexError> {
+    let correlation_id = CorrelationId::generate(&UuidV7Ids);
+    let Some(home) = user_home() else {
+        return Ok(());
+    };
+    let dir = CortexDirs::default_data_dir(&correlation_id)?.join(USAGE_DIR);
+    let filesystem: Arc<dyn FilesystemPort> = Arc::new(LocalFilesystem);
+    ClaudeCodeUsage::new(
+        cortex_runtime_claude_code::RUNTIME_ID,
+        Arc::clone(&filesystem),
+        dir.clone(),
+    )
+    .release_status_line(&home.join(".claude/settings.json"), &correlation_id)?;
+    AntigravityUsage::new(cortex_runtime_antigravity::RUNTIME_ID, filesystem, dir)
+        .release_status_line(
+            &home.join(".gemini/antigravity-cli/settings.json"),
+            &correlation_id,
+        )?;
+    Ok(())
+}
+
+/// The accounts kept in `dir`, over the CLIs registered in `runtimes` that
+/// have them. Like the skills and the Usage Monitor, only the real start (with
+/// a `user_home`) reaches the logins of the machine.
+fn account_deps(
+    dir: PathBuf,
+    user_home: Option<&Path>,
+    runtimes: &[Arc<dyn AgentRuntime>],
+    commands: &Arc<dyn CommandPort>,
+    filesystem: &Arc<dyn FilesystemPort>,
+) -> AccountsDeps {
+    let root = dir.join("accounts");
+    let mut drivers: Vec<Arc<dyn AccountDriver>> = Vec::new();
+    if let Some(user_home) = user_home {
+        let machine = AccountMachine {
+            root: root.clone(),
+            user_home: user_home.to_path_buf(),
+            variables: Arc::new(|name: &str| std::env::var(name).ok()),
+            filesystem: Arc::clone(filesystem),
+            window: Arc::new(ConsoleWindow),
+        };
+        for runtime in runtimes {
+            match runtime.runtime_id().as_str() {
+                cortex_runtime_claude_code::RUNTIME_ID => {
+                    drivers.push(Arc::new(ClaudeAccounts::new(
+                        Arc::clone(runtime),
+                        machine.clone(),
+                        Arc::new(HttpsAccounts::default()),
+                    )));
+                }
+                cortex_runtime_codex::RUNTIME_ID => {
+                    drivers.push(Arc::new(CodexAccounts::new(
+                        Arc::clone(runtime),
+                        Arc::clone(commands),
+                        machine.clone(),
+                    )));
+                }
+                _ => {}
+            }
+        }
+    }
+    AccountsDeps {
+        repository: Arc::new(FileAccountRepository::new(dir, Arc::clone(filesystem))),
+        tick: (!drivers.is_empty()).then_some(ACCOUNT_TICK),
+        drivers,
+        root,
+    }
+}
+
+/// The Usage Monitor over the CLIs registered in `runtimes`. A runtime that
+/// is not registered has no entry. Status-line bridges are installed here;
+/// when one fails, that CLI reports why its snapshot is unavailable.
+fn usage_monitor(
+    runtimes: &[Arc<dyn AgentRuntime>],
+    commands: &Arc<dyn CommandPort>,
+    filesystem: &Arc<dyn FilesystemPort>,
+    dir: PathBuf,
+    user_home: Option<&Path>,
+    probes: &Arc<ProbeSessions>,
+    claude_login: Option<Arc<dyn AccountDriver>>,
+    (clock, ids, log): (&Arc<dyn ClockPort>, &Arc<dyn IdPort>, &Arc<dyn LogPort>),
+) -> Arc<UsageMonitor> {
+    let runtime = |runtime_id: &str| {
+        runtimes
+            .iter()
+            .find(|runtime| runtime.runtime_id().as_str() == runtime_id)
+            .cloned()
+    };
+    let mut sources: Vec<Arc<dyn UsageSource>> = Vec::new();
+    let claude_id = cortex_runtime_claude_code::RUNTIME_ID;
+    if let Some(claude_runtime) = runtime(claude_id) {
+        let claude = ClaudeCodeUsage::new(claude_id, Arc::clone(filesystem), dir.clone());
+        let correlation_id = CorrelationId::generate(ids.as_ref());
+        if let Err(error) = claude.install_bridge(&correlation_id) {
+            log.log(
+                LogRecord::new(
+                    LogLevel::Warn,
+                    MODULE,
+                    "usage.bridge_not_written",
+                    &correlation_id,
+                )
+                .field("message", error.message()),
+            );
+        }
+        if let Some(home) = user_home
+            && status_line_attached(
+                claude.configure_status_line(&home.join(".claude/settings.json"), &correlation_id),
+                log,
+                &correlation_id,
+            )
+        {
+            probe_status_line(
+                StatusLineProbe {
+                    runtime: claude_runtime,
+                    snapshot: dir.join("claude-statusline.json"),
+                    work_dir: dir.join("probe"),
+                    model: Some("haiku"),
+                    message: "Reply with the single word ok.",
+                    trust_keys: &[&[0x1b, b'[', b'B'], b"\r"],
+                    fresh_for: claude.fresh_for(),
+                    sessions: Arc::clone(probes),
+                },
+                (filesystem, clock, ids, log),
+            );
+        }
+        sources.push(Arc::new(match claude_login {
+            Some(login) => claude.with_live(login),
+            None => claude,
+        }));
+    }
+    if let Some(codex) = runtime(cortex_runtime_codex::RUNTIME_ID) {
+        sources.push(Arc::new(CodexUsage::new(codex, Arc::clone(commands))));
+    }
+    if let Some(opencode) = runtime(cortex_runtime_opencode::RUNTIME_ID) {
+        sources.push(Arc::new(OpenCodeUsage::new(opencode, Arc::clone(commands))));
+    }
+    if let Some(kilo) = runtime(cortex_runtime_kilo::RUNTIME_ID) {
+        sources.push(Arc::new(KiloUsage::new(kilo, Arc::clone(commands))));
+    }
+    if let Some(antigravity_runtime) = runtime(cortex_runtime_antigravity::RUNTIME_ID) {
+        let antigravity = AntigravityUsage::new(
+            cortex_runtime_antigravity::RUNTIME_ID,
+            Arc::clone(filesystem),
+            dir.clone(),
+        );
+        let correlation_id = CorrelationId::generate(ids.as_ref());
+        if let Err(error) = antigravity.install_bridge(&correlation_id) {
+            log.log(
+                LogRecord::new(
+                    LogLevel::Warn,
+                    MODULE,
+                    "usage.bridge_not_written",
+                    &correlation_id,
+                )
+                .field("message", error.message()),
+            );
+        }
+        if let Some(home) = user_home
+            && status_line_attached(
+                antigravity.configure_status_line(
+                    &home.join(".gemini/antigravity-cli/settings.json"),
+                    &correlation_id,
+                ),
+                log,
+                &correlation_id,
+            )
+        {
+            probe_status_line(
+                StatusLineProbe {
+                    runtime: antigravity_runtime,
+                    snapshot: dir.join("antigravity-statusline.json"),
+                    work_dir: dir.join("probe"),
+                    model: None,
+                    message: "Reply with the single word ok.",
+                    trust_keys: &[b"\r"],
+                    fresh_for: antigravity.fresh_for(),
+                    sessions: Arc::clone(probes),
+                },
+                (filesystem, clock, ids, log),
+            );
+        }
+        sources.push(Arc::new(antigravity));
+    }
+    if let Some(cursor) = runtime(cortex_runtime_cursor::RUNTIME_ID) {
+        sources.push(Arc::new(CursorUsage::new(
+            cursor,
+            Arc::clone(commands),
+            Arc::clone(filesystem),
+            user_home,
+        )));
+    }
+    UsageMonitor::new(sources, Arc::clone(clock), Arc::clone(ids), Arc::clone(log))
+}
+
+/// Asks the status line of a CLI for a snapshot, on a thread of its own, when
+/// the one on disk is old (ADR 0053). The result only reaches the log: the
+/// monitor reads the new snapshot like any other.
+fn probe_status_line(
+    probe: StatusLineProbe,
+    (filesystem, clock, ids, log): (
+        &Arc<dyn FilesystemPort>,
+        &Arc<dyn ClockPort>,
+        &Arc<dyn IdPort>,
+        &Arc<dyn LogPort>,
+    ),
+) {
+    let (filesystem, clock, ids, log) = (
+        Arc::clone(filesystem),
+        Arc::clone(clock),
+        Arc::clone(ids),
+        Arc::clone(log),
+    );
+    let spawned = std::thread::Builder::new()
+        .name("usage-statusline-probe".to_owned())
+        .spawn(move || {
+            let correlation_id = CorrelationId::generate(ids.as_ref());
+            let runtime_id = probe.runtime.runtime_id().as_str().to_owned();
+            let record = |level, event| {
+                LogRecord::new(level, MODULE, event, &correlation_id)
+                    .field("runtime_id", runtime_id.as_str())
+            };
+            match probe.run(filesystem.as_ref(), clock.as_ref(), ids.as_ref(), &correlation_id) {
+                Ok(ProbeOutcome::Fresh) => {}
+                Ok(ProbeOutcome::Updated) => {
+                    log.log(record(LogLevel::Info, "usage.probe_updated"));
+                }
+                Err(error) if error.code() == PROBE_CANCELLED => {}
+                Err(error) => {
+                    log.log(
+                        record(LogLevel::Warn, "usage.probe_failed")
+                            .field("code", error.code())
+                            .field("message", error.message()),
+                    )
+                }
+            }
+        });
+    // No thread, no probe: the passive bridge still works.
+    drop(spawned);
+}
+
+/// A new correlation id, for a desktop call that runs no use case (WIT-48).
+pub fn new_correlation_id() -> CorrelationId {
+    CorrelationId::generate(&UuidV7Ids)
 }
 
 /// Where the desktop remembers the workspaces the user opened (ADR 0017):
@@ -518,9 +1044,121 @@ pub fn preferences_beside(history: &WorkspaceHistory) -> PreferencesStore {
     PreferencesStore::new(history.dir().to_path_buf(), Arc::new(LocalFilesystem))
 }
 
+/// The progress of the getting-started guide, kept beside `history` (WIT-28).
+pub fn onboarding_beside(history: &WorkspaceHistory) -> OnboardingStore {
+    OnboardingStore::new(history.dir().to_path_buf(), Arc::new(LocalFilesystem))
+}
+
 /// The beta access token of this install, kept beside `history` (the activation code of the beta page).
 pub fn beta_access_beside(history: &WorkspaceHistory) -> BetaAccessStore {
     BetaAccessStore::new(history.dir().to_path_buf(), Arc::new(LocalFilesystem))
+}
+
+/// The account service of Cortex (Supabase Auth). Public by design: it only names the project.
+pub const AUTH_URL: &str = "https://eooxtbkemotkrgvalman.supabase.co";
+
+/// The publishable key of the account service. Public by design: it identifies the project and grants
+/// nothing, since the database revokes every privilege of the `anon` and `authenticated` roles.
+pub const AUTH_PUBLISHABLE_KEY: &str = "sb_publishable_rM9HzK_TLOaefEIP7OXwqw_AlVaejGY";
+
+/// The person's account (WIT-32), outside the Core so it survives workspace switches. The session is kept
+/// sealed beside `history`; without a history it lasts until the app closes. Its log goes to `logs/identity`
+/// beside `history`, or under the data directory's `logs` when `CORTEX_DATA_DIR` pins it.
+pub fn identity_beside(history: Option<&WorkspaceHistory>) -> IdentityService {
+    let clock: Arc<dyn ClockPort> = Arc::new(SystemClock);
+    let correlation_id = CorrelationId::generate(&UuidV7Ids);
+    let filesystem: Arc<dyn FilesystemPort> = Arc::new(LocalFilesystem);
+    let store: Arc<dyn SessionStore> = match history {
+        Some(history) => Arc::new(FileSessionStore::new(
+            history.dir().to_path_buf(),
+            filesystem.clone(),
+        )),
+        None => Arc::new(MemorySessionStore),
+    };
+    let log = side_log(history, "identity", &clock, &filesystem, &correlation_id);
+    IdentityService::new(IdentityDeps {
+        provider: Arc::new(SupabaseAuth::new(AUTH_URL, AUTH_PUBLISHABLE_KEY)),
+        store,
+        browser: Arc::new(SystemBrowser),
+        loopback: Arc::new(LoopbackListener),
+        avatars: Arc::new(HttpAvatars::default()),
+        secrets: Arc::new(RandomSecrets),
+        clock,
+        ids: Arc::new(UuidV7Ids),
+        log,
+    })
+}
+
+/// The log of a service that lives outside the Core (the account, GitHub): its own `<folder>` under `logs` beside
+/// `history`, or under the data directory's `logs` when `CORTEX_DATA_DIR` pins it. The Core's FileLogger may already
+/// write `logs/cortex.log` there, and a log file must have a single writer (each handle keeps its own offset and
+/// rotation count). A service that cannot log still works: the log is never a reason to refuse it.
+fn side_log(
+    history: Option<&WorkspaceHistory>,
+    folder: &str,
+    clock: &Arc<dyn ClockPort>,
+    filesystem: &Arc<dyn FilesystemPort>,
+    correlation_id: &CorrelationId,
+) -> Arc<dyn LogPort> {
+    match history {
+        Some(history) => Some(history.dir().join("logs")),
+        None => CortexDirs::discover(None, correlation_id)
+            .ok()
+            .map(|dirs| dirs.logs_dir()),
+    }
+    .map(|dir| dir.join(folder))
+    .filter(|dir| filesystem.create_dir_all(dir, correlation_id).is_ok())
+    .and_then(|dir| {
+        FileLogger::open(
+            &dir,
+            &LoggingConfig::default(),
+            clock.clone(),
+            correlation_id,
+        )
+        .ok()
+    })
+    .map_or_else(|| Arc::new(NoLog) as Arc<dyn LogPort>, |log| Arc::new(log))
+}
+
+/// The public client id and slug of the Cortex GitHub App (session 06, ADR 0041). Public by design: the device flow
+/// and the refresh of its tokens need no client secret, which the desktop never holds. Empty until the App is
+/// registered: a build without them answers `github.not_configured` and asks nothing of GitHub.
+pub const GITHUB_APP_CLIENT_ID: &str = "";
+
+/// The slug of the same App (`github.com/apps/<slug>`), where the person chooses which repositories it may see.
+pub const GITHUB_APP_SLUG: &str = "";
+
+/// The person's GitHub connection (ADR 0041), outside the Core like the account but a separate authorization: its
+/// own sealed file `github_integration.json` beside `history` (kept in memory only without a history) and its own
+/// log under `logs/github`.
+pub fn github_beside(history: Option<&WorkspaceHistory>) -> GitHubService {
+    let clock: Arc<dyn ClockPort> = Arc::new(SystemClock);
+    let correlation_id = CorrelationId::generate(&UuidV7Ids);
+    let filesystem: Arc<dyn FilesystemPort> = Arc::new(LocalFilesystem);
+    let store: Arc<dyn GitHubTokenStore> = match history {
+        Some(history) => Arc::new(FileGitHubTokenStore::new(
+            history.dir().to_path_buf(),
+            filesystem.clone(),
+        )),
+        None => Arc::new(MemoryGitHubTokenStore),
+    };
+    GitHubService::new(GitHubDeps {
+        api: Arc::new(GitHubHttp::new(GITHUB_APP_CLIENT_ID)),
+        store,
+        browser: Arc::new(SystemBrowser),
+        log: side_log(history, "github", &clock, &filesystem, &correlation_id),
+        clock,
+        ids: Arc::new(UuidV7Ids),
+        pause: Arc::new(std::thread::sleep),
+        app_slug: GITHUB_APP_SLUG.to_owned(),
+    })
+}
+
+/// The log of an account whose log file could not be opened.
+struct NoLog;
+
+impl LogPort for NoLog {
+    fn log(&self, _record: LogRecord) {}
 }
 
 /// Whether `path` may be the workspace the app opens at start (S13.1).
@@ -541,6 +1179,29 @@ pub fn recent_workspaces(
     let mut recent = history.recent(&correlation_id)?;
     recent.retain(|path| !workspaces::same_workspace(path, current));
     Ok(recent)
+}
+
+/// The data directory a switch opens. A workspace already in `history` opens
+/// where it is, as it did before workspaces had a `.cortex` folder; any other
+/// folder gets its `.cortex` folder, so nothing is written into the folder
+/// itself.
+fn switch_target(
+    target: PathBuf,
+    history: Option<&WorkspaceHistory>,
+    correlation_id: &CorrelationId,
+) -> PathBuf {
+    let known = history
+        .and_then(|history| history.recent(correlation_id).ok())
+        .is_some_and(|recent| {
+            recent
+                .iter()
+                .any(|path| workspaces::same_workspace(path, &target))
+        });
+    if known {
+        target
+    } else {
+        CortexDirs::workspace_data_dir(&target)
+    }
 }
 
 /// How a workspace switch ended.
@@ -574,7 +1235,8 @@ pub fn switch_workspace(
     switch_workspace_with(current, target, history, production_runtimes)
 }
 
-/// Moves the Core to the workspace `target` (ADR 0017). The target is checked
+/// Moves the Core to the workspace `target` (ADR 0017, see `switch_target`).
+/// The target is checked
 /// while `current` still runs; then `current` shuts down as it does on exit
 /// (its running Agents stop, its lock is released, I-L2) and a Core starts in
 /// `target`. If that start fails, the previous workspace starts again. Each
@@ -590,6 +1252,7 @@ pub fn switch_workspace_with(
     runtimes: impl Fn(&RuntimeContext<'_>) -> Vec<Arc<dyn AgentRuntime>>,
 ) -> WorkspaceSwitch {
     let correlation_id = CorrelationId::generate(current.ids.as_ref());
+    let target = switch_target(target, history, &correlation_id);
     let previous = current.data_dir().to_path_buf();
     if let Err(error) = workspaces::check_switch_target(&previous, &target, &correlation_id) {
         current.log.log(
@@ -617,11 +1280,12 @@ pub fn switch_workspace_with(
         return WorkspaceSwitch::NotStopped(error);
     }
     let boot = |data_dir: &Path| {
-        start_with(
+        crate::boot(
             BootOptions {
                 data_dir: Some(data_dir.to_path_buf()),
             },
             &runtimes,
+            current.user_home.clone(),
         )
     };
     let error = match boot(&target) {
@@ -690,23 +1354,54 @@ fn prepare_mcp(
     secrets: &RandomSecrets,
     log: &dyn LogPort,
     correlation_id: &CorrelationId,
-) -> Option<(McpListener, McpAccess)> {
+) -> (Option<(McpListener, McpAccess)>, Option<McpNotice>) {
     if !config.enabled {
-        return None;
+        return (None, None);
     }
-    let listener = match McpListener::bind(config.port) {
-        Ok(listener) => listener,
+    let (listener, notice) = match bind_mcp(config.port) {
+        Ok((listener, None)) => (listener, None),
+        Ok((listener, Some(taken))) => {
+            log.log(
+                LogRecord::new(LogLevel::Warn, MODULE, "mcp.port_fallback", correlation_id)
+                    .field("configured_port", u32::from(config.port))
+                    .field("port", u32::from(listener.port()))
+                    .field("cause", taken.to_string()),
+            );
+            let notice = McpNotice {
+                code: "mcp.port_fallback",
+                message: format!(
+                    "Port {} is in use by another program, so the MCP server runs on port {}",
+                    config.port,
+                    listener.port()
+                ),
+                remediation: Some(format!(
+                    "Agents started by Cortex get the new address. Point other MCP clients at it, \
+                     or free port {} and restart Cortex.",
+                    config.port
+                )),
+            };
+            (listener, Some(notice))
+        }
         Err(error) => {
             let cause = error.to_string();
+            let remediation = "Free the port or choose another one in `mcp.port` of config.json, then restart Cortex.";
             log_mcp_start_failed(
                 log,
                 correlation_id,
                 config.port,
                 "mcp.bind_failed",
                 &cause,
-                Some("Free the port or choose another one in `mcp.port` of config.json."),
+                Some(remediation),
             );
-            return None;
+            let notice = McpNotice {
+                code: "mcp.bind_failed",
+                message: format!(
+                    "The MCP server could not listen on port {} or the {MCP_PORT_FALLBACKS} after it: {cause}",
+                    config.port
+                ),
+                remediation: Some(remediation.to_owned()),
+            };
+            return (None, Some(notice));
         }
     };
     let user_token = match secrets::load_or_create_user_token(
@@ -725,7 +1420,12 @@ fn prepare_mcp(
                 error.message(),
                 error.remediation(),
             );
-            return None;
+            let notice = McpNotice {
+                code: "mcp.token_unavailable",
+                message: format!("The MCP server did not start: {}", error.message()),
+                remediation: error.remediation().map(str::to_owned),
+            };
+            return (None, Some(notice));
         }
     };
     let access = McpAccess::new(
@@ -734,7 +1434,45 @@ fn prepare_mcp(
         Arc::new(FileUserTokenStore::new(Arc::clone(storage))),
         config.public_url.clone(),
     );
-    Some((listener, access))
+    (Some((listener, access)), notice)
+}
+
+/// How many ports after `mcp.port` the server may take when that one is held
+/// by another program (QA B-04: one held 47821, and MCP silently stopped).
+/// Agents get the address in `CORTEX_MCP_URL`, so they follow it.
+const MCP_PORT_FALLBACKS: u16 = 9;
+
+/// Binds `port`, or the first free one of the next `MCP_PORT_FALLBACKS`, with
+/// why `port` itself could not be taken when another one was.
+fn bind_mcp(port: u16) -> std::io::Result<(McpListener, Option<std::io::Error>)> {
+    use std::io::ErrorKind;
+    let taken = match McpListener::bind(port) {
+        Ok(listener) => return Ok((listener, None)),
+        // In use, or in a range Windows reserves (Hyper-V, WSL): os error 10013.
+        Err(error)
+            if port != 0
+                && matches!(error.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied) =>
+        {
+            error
+        }
+        Err(error) => return Err(error),
+    };
+    let last = port.saturating_add(MCP_PORT_FALLBACKS);
+    for next in (port.saturating_add(1)..=last).filter(|next| *next != port) {
+        if let Ok(listener) = McpListener::bind(next) {
+            return Ok((listener, Some(taken)));
+        }
+    }
+    Err(taken)
+}
+
+/// Why the MCP server of an enabled configuration runs elsewhere or not at
+/// all, for the MCP page (QA B-04).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpNotice {
+    pub code: &'static str,
+    pub message: String,
+    pub remediation: Option<String>,
 }
 
 /// What the removal of the partial writes of an earlier run did. A failure
@@ -826,11 +1564,26 @@ pub struct RunningCore {
     log: Arc<dyn LogPort>,
     /// The model router, which may run a server of its own (S13.1).
     router: Arc<dyn ModelRouterPort>,
+    /// What each CLI reports about its plan limits (ADR 0042).
+    usage: Arc<UsageMonitor>,
+    /// The start-up status-line probes still running (ADR 0053).
+    probes: Arc<ProbeSessions>,
+    /// The home folder this Core was started with: a workspace switch keeps
+    /// it, so the next Core reads the same skills and status lines.
+    user_home: Option<PathBuf>,
+    /// Why the enabled MCP server runs on another port or not at all.
+    mcp_notice: Option<McpNotice>,
 }
 
 impl RunningCore {
     pub fn api(&self) -> &CortexApi {
         &self.api
+    }
+
+    /// The Usage Monitor: not a use case, so it answers in any phase of the
+    /// Core and never waits for an Agent.
+    pub fn usage(&self) -> &Arc<UsageMonitor> {
+        &self.usage
     }
 
     /// The data directory this Core resolved and owns (explicit option,
@@ -843,6 +1596,12 @@ impl RunningCore {
     /// when the MCP server is off or did not start.
     pub fn mcp_endpoint(&self) -> Option<&str> {
         self.mcp.as_ref().map(McpServer::endpoint)
+    }
+
+    /// Why the MCP server runs on another port than `mcp.port`, or does not
+    /// run although it is enabled; `None` when it runs as configured or is off.
+    pub fn mcp_notice(&self) -> Option<&McpNotice> {
+        self.mcp_notice.as_ref()
     }
 
     /// The public HTTPS origin of the MCP server (`mcp.public_url`, ADR 0010),
@@ -924,6 +1683,8 @@ impl RunningCore {
         self.api
             .advance_lifecycle(CorePhase::Draining, &correlation_id)?;
         self.api.stop_running_agents(&correlation_id);
+        // No CLI of a probe outlives the Core either (QA B-02).
+        self.probes.stop_all(&correlation_id);
         self.router.stop();
         self.api
             .advance_lifecycle(CorePhase::Stopped, &correlation_id)?;
@@ -938,5 +1699,33 @@ impl RunningCore {
         }
         drop(lock);
         Ok(())
+    }
+}
+
+/// The folder the `cortex` command is installed in (WIT-22): beside the app.
+/// A test binary of cargo sits in `deps`, one folder below the build output.
+fn command_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let in_deps = dir.file_name().is_some_and(|name| name == "deps");
+    Some(if in_deps {
+        dir.parent()?.to_path_buf()
+    } else {
+        dir.to_path_buf()
+    })
+}
+
+#[cfg(test)]
+mod identity_log_tests {
+    use super::*;
+
+    #[test]
+    fn identity_logs_in_its_own_folder_not_the_core_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = WorkspaceHistory::new(dir.path().to_path_buf(), Arc::new(LocalFilesystem));
+        let _identity = identity_beside(Some(&history));
+        let logs = dir.path().join("logs");
+        assert!(logs.join("identity").join("cortex.log").is_file());
+        assert!(!logs.join("cortex.log").exists(), "the Core's log must keep a single writer");
     }
 }

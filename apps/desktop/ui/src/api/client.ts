@@ -1,7 +1,26 @@
 import type {
+  AccountDto,
+  BrowserViewDto,
+  CliAccountSettingsDto,
+  CliAccountsDto,
+  PonytailViewDto,
   AgentDto,
+  AgentMessageDto,
+  AgentPairDto,
+  CodeGraphDto,
+  GroupPostDto,
+  SpeechStatusDto,
+  VoiceClipDto,
+  FileMatchDto,
+  ReferenceInput,
+  GroupReadDto,
   ApprovalDto,
   BehavioursDto,
+  CliHooksDto,
+  BranchListDto,
+  CollaborationDto,
+  CommitDto,
+  ConnectPromptDto,
   ConnectedClientDto,
   ConversationDto,
   CoreStatusDto,
@@ -9,16 +28,27 @@ import type {
   CreateAgentRequest,
   CreateObjectiveRequest,
   CreateProjectRequest,
+  FileDiffDto,
+  GitHubDto,
+  GitHubLinkDto,
+  GitHubPage,
   HooksDto,
   LocalTokenDto,
   ObjectiveDto,
+  OnboardingChange,
+  OnboardingDto,
   OutputSliceDto,
   PausePolicy,
   PendingAuthorizationDto,
   PreferencesDto,
   PreferencesUpdate,
   ProcessDto,
+  ProviderId,
   ProjectDto,
+  ProjectGitHubDto,
+  ProjectInsightsDto,
+  RepositoryChangesDto,
+  RepositoryListDto,
   RuntimeDto,
   RuntimeSetupDto,
   SettingsDto,
@@ -27,7 +57,10 @@ import type {
   TerminalInfoDto,
   TerminalSliceDto,
   UpdateAgentRequest,
+  UsageDto,
   WorkspaceSwitchDto,
+  RestoredProjectDto,
+  SnapshotDto,
   WorkspacesDto,
 } from "./types";
 
@@ -56,8 +89,37 @@ export interface CortexClient {
    * `workspace.invalid_path`, `workspace.already_open`, `workspace.not_a_workspace`, `instance.already_running`.
    */
   switchWorkspace(path: string): Promise<WorkspaceSwitchDto>;
+  /** The native folder dialog of the desktop app: the folder the user chose, `null` when they cancelled. */
+  pickWorkspaceFolder(): Promise<string | null>;
+  /** The native folder dialog for a project's folder: the folder the user chose, `null` when they cancelled. */
+  pickProjectFolder(): Promise<string | null>;
   listProjects(): Promise<ProjectDto[]>;
   createProject(request: CreateProjectRequest): Promise<ProjectDto>;
+  /**
+   * One read-only look at the project's folder, inside the limits the answer carries (session 04): the repository Git
+   * reports, the stack its manifests name, and its instruction files with the user's decisions. Every call reads the
+   * folder again. Rejects with `project.not_found`; a folder that cannot be read is an answer (`access`).
+   */
+  inspectProject(projectId: string): Promise<ProjectInsightsDto>;
+  /** Every pair of agents that wrote to each other (WIT-58), the latest first. */
+  listAgentConversations(): Promise<AgentPairDto[]>;
+  /** What two agents wrote to each other, oldest first, whole (WIT-58). `message.sent` announces each new one. */
+  readAgentConversation(agentId: string, otherAgentId: string): Promise<AgentMessageDto[]>;
+  /** Every project's code graph (WIT-58); `graph.status_changed` announces each change. */
+  listCodeGraphs(): Promise<CodeGraphDto[]>;
+  /** Asks for an update of the project's code graph; it runs in the background. */
+  refreshCodeGraph(projectId: string): Promise<CodeGraphDto>;
+  /**
+   * Includes an instruction file, approving the content whose `fingerprint` the listing showed (it also settles a
+   * `changed` one), or excludes it; the file itself is never touched. Rejects with `instruction.changed_since_listed`
+   * when the file changed after that listing, `instruction.unavailable` or `instruction.not_found`.
+   */
+  setProjectInstruction(projectId: string, path: string, include: boolean, fingerprint: string): Promise<void>;
+  /**
+   * Forgets the project and what Cortex kept for it; its folder is never touched. Rejects with `project.in_use`
+   * while an Agent belongs to it, `project.not_found` for an unknown project.
+   */
+  removeProject(projectId: string): Promise<void>;
   listRuntimes(): Promise<RuntimeDto[]>;
   listAgents(): Promise<AgentDto[]>;
   getAgent(agentId: string): Promise<AgentDto>;
@@ -108,7 +170,8 @@ export interface CortexClient {
    * Agent). `executionId` is the attempt they looked at, as for `approveTask`.
    */
   reassignTask(taskId: string, toAgentId: string | null, executionId?: string | null, note?: string): Promise<TaskDto>;
-  sendToAgent(agentId: string, input: string): Promise<void>;
+  /** With `references`, the Core checks each one and tells the agent where the files are and what the tasks are. */
+  sendToAgent(agentId: string, input: string, references?: ReferenceInput[], voice?: VoiceClipDto): Promise<void>;
   agentOutput(agentId: string, after: number | null): Promise<OutputSliceDto>;
   /** The Agent's `ACTIVE` terminal session, or `null` (structured Agent, or no live session). */
   agentTerminal(agentId: string): Promise<TerminalInfoDto | null>;
@@ -145,6 +208,41 @@ export interface CortexClient {
    * or `skill.invalid_manifest`.
    */
   setSkillEnabled(skillId: string, enabled: boolean, fingerprint: string): Promise<void>;
+  /**
+   * The collaboration of a project (WIT-22): whether it is on, why it cannot work (`problem`), who takes part and how
+   * each stands, and the latest delegations and messages. Rejects with `project.not_found`.
+   */
+  getCollaboration(projectId: string): Promise<CollaborationDto>;
+  /**
+   * Turns the collaboration of a project on or off. Rejects with `collaboration.mcp_off` or `collaboration.cli_missing`
+   * when it cannot be turned on. Agents already running join after a restart.
+   */
+  setCollaboration(projectId: string, enabled: boolean): Promise<CollaborationDto>;
+  /** The main group's posts after `after`, oldest first; without it, the newest ones (WIT-47). */
+  readGroup(after?: number): Promise<GroupReadDto>;
+  /**
+   * Posts in the main group as the person: every running agent is told, or only those mentioned as `@Name`. Rejects
+   * with `group.empty` or `group.payload_too_large`; a file or task in `references` that is not there rejects it with
+   * `reference.*`.
+   */
+  postToGroup(text: string, references?: ReferenceInput[], voice?: VoiceClipDto): Promise<GroupPostDto>;
+  /** How dictation works now (WIT-48). */
+  speechStatus(): Promise<SpeechStatusDto>;
+  /** Starts installing local Whisper in the background; `speechStatus` follows it. */
+  installWhisper(): Promise<void>;
+  /** The text local Whisper hears in `wav` (16 kHz mono PCM), helped by `vocabulary` (names to spell as Cortex does). */
+  transcribeVoice(wav: Uint8Array, vocabulary: string[]): Promise<string>;
+  /** Starts Windows speech recognition on the default microphone (the fallback without Whisper). */
+  startDictation(): Promise<void>;
+  /** Stops the Windows dictation and returns what it heard. */
+  stopDictation(): Promise<string>;
+  cancelDictation(): Promise<void>;
+  /** Keeps a recorded clip (WebM or Ogg audio) in the workspace; resolves to its id. */
+  saveVoiceClip(audio: Uint8Array): Promise<string>;
+  /** The bytes of a kept clip; rejects with `voice.clip_not_found` once it is no longer kept. */
+  readVoiceClip(id: string): Promise<ArrayBuffer>;
+  /** The files of the projects whose path holds `query`, best matches first (at most 50). */
+  searchProjectFiles(query: string): Promise<FileMatchDto[]>;
   /** The hooks read from `hooks.json` at boot, valid or not, and their latest runs (newest first). */
   listHooks(): Promise<HooksDto>;
   /**
@@ -152,10 +250,45 @@ export interface CortexClient {
    * `agentId` the answer also has what they decide for that Agent; rejects with `agent.not_found` for an unknown Agent.
    */
   listBehaviours(agentId: string | null): Promise<BehavioursDto>;
+  /** Turns a behaviour on or off; it applies at once. Rejects with `behavior.not_found`. */
+  setBehaviourEnabled(name: string, enabled: boolean): Promise<BehavioursDto>;
+  /**
+   * Adds `entry`, shaped like an entry of `behaviors.json`, or replaces the behaviour of its name. Rejects with
+   * `behavior.invalid` (and writes nothing) when it is not valid.
+   */
+  saveBehaviour(entry: Record<string, unknown>): Promise<BehavioursDto>;
+  removeBehaviour(name: string): Promise<BehavioursDto>;
+  /** The hooks of the agent CLIs, global and of each Project (WIT-61). */
+  listCliHooks(): Promise<CliHooksDto>;
+  /** Off keeps a copy of the entry in Cortex and takes it out of the CLI's file; on puts it back. */
+  setCliHookEnabled(id: string, enabled: boolean): Promise<CliHooksDto>;
+  removeCliHook(id: string): Promise<CliHooksDto>;
   /** The agent CLIs and the install job (ADR 0015). A CLI never checked is checked in the background: read again to see the result. */
   runtimeSetup(): Promise<RuntimeSetupDto>;
   /** Checks every CLI again in the background. */
   checkRuntimeSetup(): Promise<void>;
+  /**
+   * What each CLI reports about its plan limits (ADR 0042), from the monitor's cache; never waits for a CLI. A CLI whose
+   * cache ran out is read in the background (`checking`/`refreshing` until it ends): read again to see it.
+   */
+  usageSnapshot(): Promise<UsageDto>;
+  /** Like `usageSnapshot`, but every CLI is read again now (the Refresh button). */
+  refreshUsage(): Promise<UsageDto>;
+  /** The accounts of the CLIs (ADR 0059), with their quotas as Cortex last read them. */
+  listCliAccounts(): Promise<CliAccountsDto>;
+  /** Adds an account and opens the CLI's own sign-in window for it. `accounts.invalid_label`. */
+  addCliAccount(runtimeId: string, label: string): Promise<CliAccountsDto>;
+  signInCliAccount(accountId: string): Promise<CliAccountsDto>;
+  /** Removes the account and its sign-in. `accounts.in_use` while an agent runs on it. */
+  removeCliAccount(accountId: string): Promise<CliAccountsDto>;
+  setCliAccountEnabled(accountId: string, enabled: boolean): Promise<CliAccountsDto>;
+  /** New sessions of its runtime start on it while it has room. */
+  selectCliAccount(accountId: string): Promise<CliAccountsDto>;
+  /** Ties an agent to one account; `null` leaves the choice to Cortex. */
+  pinCliAccount(agentId: string, accountId: string | null): Promise<CliAccountsDto>;
+  /** Asks the providers for the quota now: of one account, or of all with `null`. */
+  refreshCliAccounts(accountId: string | null): Promise<CliAccountsDto>;
+  setCliAccountSettings(settings: CliAccountSettingsDto): Promise<CliAccountsDto>;
   /**
    * Starts a background job that runs the official installer of each CLI. Rejects with `setup.busy` while a job runs,
    * `setup.unknown_runtime` or `setup.nothing_selected`.
@@ -165,6 +298,16 @@ export interface CortexClient {
   cancelRuntimeInstall(): Promise<void>;
   /** Records that the first-run setup was done or skipped. */
   finishRuntimeSetup(): Promise<void>;
+  /** Ponytail on this machine (WIT-59), read from files; the page asks every few seconds. */
+  ponytailStatus(): Promise<PonytailViewDto>;
+  /** Installs or updates Ponytail with each runtime's CLI, as the install job. Rejects with `setup.busy` or `ponytail.not_installable`. */
+  installPonytail(runtimeIds: string[]): Promise<void>;
+  /** The Obscura browser and its sessions (WIT-59). */
+  browserView(): Promise<BrowserViewDto>;
+  /** Downloads the pinned Obscura archive, checks its SHA-256 and installs it, as the install job. */
+  installBrowser(): Promise<void>;
+  /** Ends a browser session and its process tree. */
+  closeBrowserSession(sessionId: string): Promise<void>;
   /** The settings the Core reads (S13.1): Automatic Decisions, the Default Model, the router. */
   getSettings(): Promise<SettingsDto>;
   /** Applied at once; `settings.invalid` for a Default Model the runtimes do not offer. Waiting approvals stay as they are. */
@@ -173,10 +316,31 @@ export interface CortexClient {
   listApprovals(): Promise<ApprovalDto[]>;
   /** `approval.not_found` or `approval.already_decided` when it no longer waits. */
   decideApproval(approvalId: string, allow: boolean): Promise<ApprovalDto>;
+  /** The latest snapshot of each project that has one (ADR 0043), newest first. */
+  listSnapshots(): Promise<SnapshotDto[]>;
+  /**
+   * Puts every project back as its latest snapshot had it. The state it had is snapshotted first, so another call
+   * undoes it. Rejects with `snapshot.none` and `snapshot.agents_running` (stop the agents first).
+   */
+  restoreSnapshots(): Promise<RestoredProjectDto[]>;
+  /** Whether YOLO is on (ADR 0043): never saved, so it is off after every start of Cortex. */
+  getYolo(): Promise<boolean>;
+  /** Turns YOLO on or off. While on, every permission request of a Worker is allowed at once, and what waits is allowed when it is turned on. Resolves with the new state. */
+  setYolo(enabled: boolean): Promise<boolean>;
   /** The desktop's per-user preferences, with the real state of launch at sign-in. */
   getPreferences(): Promise<PreferencesDto>;
   /** `preferences.invalid_workspace` for a default workspace that cannot be one; nothing is opened now. */
   updatePreferences(preferences: PreferencesUpdate): Promise<PreferencesDto>;
+  /**
+   * The progress of the getting-started guide and the answers of its interview. Rejects with `storage.corrupt_record`
+   * for a saved record that cannot be read; `{ kind: "reset" }` replaces it.
+   */
+  getOnboarding(): Promise<OnboardingDto>;
+  /**
+   * One step through the guide; resolves to the progress after it. `onboarding.invalid_answer` for a value the question
+   * does not offer. When the write fails nothing changed, and the same step can be sent again.
+   */
+  updateOnboarding(change: OnboardingChange): Promise<OnboardingDto>;
   /** Whether this launch invites feedback. Asked once per launch: any later question answers false. */
   feedbackInvitationDue(): Promise<boolean>;
   /** Records a feedback entry the beta backend confirmed; the invitation never returns after it. */
@@ -187,6 +351,92 @@ export interface CortexClient {
   storeBetaAccessToken(token: string): Promise<void>;
   /** Opens the logs folder of the workspace in Explorer. */
   openLogsFolder(): Promise<void>;
+  /** Opens an app installer link in the browser; the Core refuses any link that is not an app download. */
+  openDownloadUrl(url: string): Promise<void>;
+  /**
+   * The Cortex account (Session 02): signed in or not, with what, never a token. A saved sign-in that ran out is
+   * refreshed or cleared (`expired`). Signing in is optional: nothing local depends on it.
+   */
+  accountStatus(): Promise<AccountDto>;
+  /**
+   * The signed-in account's photo as a `data:` URI (PNG, JPEG, GIF or WebP), or null when signed out, when the account
+   * has none, or when it could not be fetched. Never a remote URL.
+   */
+  accountAvatar(): Promise<string | null>;
+  /**
+   * Signs in with `provider` in the browser and resolves once it is done. Rejects with `auth.cancelled` (the person or
+   * `cancelSignIn` stopped it), `auth.timed_out`, `auth.in_progress` (another attempt runs), `auth.provider_unavailable`,
+   * `auth.unreachable`, `auth.service_failed`, `auth.callback_failed`, `auth.browser_failed`, `auth.unknown_provider`
+   * or `auth.vault_unavailable`. A failed attempt keeps the previous sign-in.
+   */
+  signIn(provider: ProviderId): Promise<AccountDto>;
+  /** Stops the sign-in or linking in progress, which then rejects with `auth.cancelled`; harmless without one. */
+  cancelSignIn(): Promise<void>;
+  /**
+   * Links another sign-in method to the account, in the browser. Rejects with `auth.not_signed_in`,
+   * `auth.already_linked`, `auth.identity_in_use` (it belongs to another Cortex account), `auth.account_mismatch`,
+   * `auth.linking_unavailable`, `auth.email_not_confirmed`, `auth.session_expired`, and the failures of `signIn`.
+   */
+  linkIdentity(provider: ProviderId): Promise<AccountDto>;
+  /**
+   * Removes a sign-in method. Rejects with `auth.last_method` for the only one, `auth.identity_not_found`,
+   * `auth.not_signed_in`, `auth.session_expired`, `auth.linking_unavailable`, `auth.unreachable` or
+   * `auth.service_failed`.
+   */
+  unlinkIdentity(identityId: string): Promise<AccountDto>;
+  /** Signs out on this computer; the local sign-in is always cleared, and projects and agents are not touched. */
+  signOut(): Promise<AccountDto>;
+  /**
+   * Whether Cortex is connected to GitHub repositories (Session 06, ADR 0041), as whom and with which permission. A
+   * different authorization from the account: asks GitHub nothing, and a token never reaches the window.
+   */
+  githubStatus(): Promise<GitHubDto>;
+  /**
+   * Asks GitHub for a code and opens its page in the browser. Nothing is kept until `githubFinishConnect` ends. Rejects
+   * with `github.not_configured` (a build without a GitHub App), `github.in_progress` or `github.unreachable`. Call it
+   * only after the person agreed to the consent.
+   */
+  githubBeginConnect(): Promise<ConnectPromptDto>;
+  /**
+   * Blocks until the person finishes at GitHub (up to about 15 minutes). Rejects with `github.cancelled`
+   * (`githubCancel` stopped it), `github.code_expired`, `github.unreachable` or `github.vault_unavailable`.
+   */
+  githubFinishConnect(): Promise<GitHubDto>;
+  /** Cancels the connection waiting for the person; false when none was. */
+  githubCancel(): Promise<boolean>;
+  /** Forgets the authorization here; checkouts, projects, links and the account are not touched. */
+  githubDisconnect(): Promise<GitHubDto>;
+  /** Opens a page of GitHub by name: `install` (which repositories the App sees) or `revoke`. */
+  githubOpenPage(page: GitHubPage): Promise<void>;
+  /**
+   * The repositories the GitHub App can reach, bounded. Rejects with `github.not_connected`,
+   * `github.authorization_expired`, `github.permission_missing`, `github.rate_limited` or `github.unreachable`.
+   */
+  githubRepositories(): Promise<RepositoryListDto>;
+  /** The branches of `fullName` (`owner/name`) on GitHub, bounded; the failures of `githubRepositories` and `github.repository_not_accessible`. */
+  githubBranches(fullName: string): Promise<BranchListDto>;
+  /** The link of a project and both sources of truth, each reporting its own failure inside the answer. */
+  projectGithub(projectId: string): Promise<ProjectGitHubDto>;
+  /**
+   * Makes the project follow `branch` of `fullName`. Rejects with `github.remote_mismatch` (no remote of the folder
+   * points to that repository), `github.invalid_link`, `github.branch_not_found` and the failures of `githubBranches`.
+   * Nothing is cloned, fetched or changed in the folder.
+   */
+  setProjectGithubLink(projectId: string, repositoryId: number, fullName: string, branch: string): Promise<GitHubLinkDto>;
+  /** Stops following a GitHub repository; the folder and the connection are untouched. */
+  clearProjectGithubLink(projectId: string): Promise<void>;
+  /**
+   * The working tree of the project's Git repository, from Git only. Rejects with `repository.not_a_repository`,
+   * `repository.git_missing` or `repository.unreadable`.
+   */
+  repositoryChanges(projectId: string): Promise<RepositoryChangesDto>;
+  /** The latest commits of the project's repository, newest first, bounded; the failures of `repositoryChanges`. */
+  repositoryHistory(projectId: string): Promise<CommitDto[]>;
+  /**
+   * The diff of one changed file against `HEAD`, for the window only: never stored or sent to an agent. Rejects with
+   * `repository.path_not_changed` for a path that is not among the changes.
+   */
+  repositoryDiff(projectId: string, path: string): Promise<FileDiffDto>;
   /** Resolves to the function that cancels the subscription. */
   onEvent(handler: (event: CortexEventDto) => void): Promise<() => void>;
 }

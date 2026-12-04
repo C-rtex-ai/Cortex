@@ -1,45 +1,45 @@
 # crates/cortex-application/src/agent.rs
 
-- CreateAgentRequest · struct · L18-L28 — pub struct CreateAgentRequest
-- UpdateAgentRequest · struct · L33-L39 — pub struct UpdateAgentRequest
-- create_agent · function · L43-L45 — pub fn create_agent(&self, request: CreateAgentRequest) -> Result<Agent, CortexError>
-- create_agent_as · function · L51-L98 — pub fn create_agent_as(
-- get_agent · function · L100-L102 — pub fn get_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError>
-- get_agent_as · function · L104-L117 — pub fn get_agent_as(
-- list_agents · function · L119-L121 — pub fn list_agents(&self) -> Result<Vec<Agent>, CortexError>
-- list_agents_as · function · L123-L132 — pub fn list_agents_as(&self, context: &CallContext) -> Result<Vec<Agent>, CortexError>
-- read_scope · function · L138-L152 — pub(crate) fn read_scope(
-- update_agent_config · function · L158-L166 — pub fn update_agent_config(
-- update_agent_as · function · L171-L180 — pub fn update_agent_as(
-- apply_agent_update · function · L182-L228 — fn apply_agent_update(
-- ensure_in_scope · function · L232-L246 — pub(crate) fn ensure_in_scope(
-- remove_agent · function · L250-L257 — pub fn remove_agent(&self, agent_id: &AgentId) -> Result<(), CortexError>
-- ensure_orchestrator_capable · function · L266-L291 — pub(crate) fn ensure_orchestrator_capable(
-- orchestrators_create_workers_only · function · L293-L301 — fn orchestrators_create_workers_only(correlation_id: &CorrelationId) -> CortexError
-- roles_are_the_users · function · L303-L311 — fn roles_are_the_users(correlation_id: &CorrelationId) -> CortexError
-- project_not_found · function · L313-L324 — pub(crate) fn project_not_found(
-- runtime_not_registered · function · L326-L337 — pub(crate) fn runtime_not_registered(
-- tests · module · L340-L1100 — mod tests
-- request · function · L347-L361 — fn request(
-- valid_request · function · L363-L365 — fn valid_request(name: &str, project_id: &ProjectId) -> CreateAgentRequest
-- config · function · L367-L372 — fn config(entries: &[(&str, &str)]) -> BTreeMap<String, String>
-- fixture_with_project · function · L374-L379 — fn fixture_with_project() -> (Fixture, ProjectId)
-- move_through · function · L381-L389 — fn move_through(fixture: &Fixture, agent_id: &AgentId, states: &[AgentState])
-- creating_an_agent_stores_it_in_created_and_publishes_only_agent_created · function · L392-L409 — fn creating_an_agent_stores_it_in_created_and_publishes_only_agent_created()
-- lists_agents_in_creation_order_each_created_under_its_own_correlation_id · function · L412-L428 — fn lists_agents_in_creation_order_each_created_under_its_own_correlation_id()
-- rejects_a_request_in_validation_order_and_persists_nothing · function · L431-L475 — fn rejects_a_request_in_validation_order_and_persists_nothing()
-- updating_keeps_the_agent_id_and_leaves_earlier_snapshots_unchanged · function · L478-L522 — fn updating_keeps_the_agent_id_and_leaves_earlier_snapshots_unchanged()
-- an_invalid_update_is_rejected_as_a_whole · function · L525-L560 — fn an_invalid_update_is_rejected_as_a_whole()
-- update_and_remove_are_refused_while_a_session_may_be_live_and_allowed_after · function · L563-L616 — fn update_and_remove_are_refused_while_a_session_may_be_live_and_allowed_after()
-- every_operation_on_a_removed_agent_reports_agent_not_found · function · L619-L654 — fn every_operation_on_a_removed_agent_reports_agent_not_found()
-- orchestrator_request · function · L662-L667 — fn orchestrator_request(project_id: &ProjectId, runtime_id: &str) -> CreateAgentRequest
-- unchanged · function · L669-L671 — fn unchanged(fixture: &Fixture, agents: usize)
-- an_orchestrator_is_created_only_where_the_runtime_declares_the_role_and_in_the_structured_mode · function · L674-L722 — fn an_orchestrator_is_created_only_where_the_runtime_declares_the_role_and_in_the_structured_mode()
-- the_role_changes_only_while_the_agent_has_no_live_session_and_only_where_it_can_be_kept · function · L725-L791 — fn the_role_changes_only_while_the_agent_has_no_live_session_and_only_where_it_can_be_kept()
-- an_orchestrator_is_started_with_its_role_and_never_without_the_mcp_server_or_the_capability · function · L794-L849 — fn an_orchestrator_is_started_with_its_role_and_never_without_the_mcp_server_or_the_capability()
-- cid · function · L851-L853 — fn cid() -> CorrelationId
-- an_authenticated_session_credential_carries_the_role_of_its_agent · function · L856-L874 — fn an_authenticated_session_credential_carries_the_role_of_its_agent()
-- an_orchestrator_creates_configures_and_starts_workers_of_its_own_project · function · L877-L927 — fn an_orchestrator_creates_configures_and_starts_workers_of_its_own_project()
-- an_orchestrator_cannot_make_an_orchestrator_change_a_role_or_leave_its_project · function · L930-L1019 — fn an_orchestrator_cannot_make_an_orchestrator_change_a_role_or_leave_its_project()
-- an_orchestrator_may_not_stop_interrupt_or_feed_an_agent_even_in_its_own_project · function · L1022-L1060 — fn an_orchestrator_may_not_stop_interrupt_or_feed_an_agent_even_in_its_own_project()
-- a_worker_agent_still_cannot_create_configure_or_start_agents · function · L1063-L1099 — fn a_worker_agent_still_cannot_create_configure_or_start_agents()
+- CreateAgentRequest · struct · L19-L29 — pub struct CreateAgentRequest
+- UpdateAgentRequest · struct · L34-L40 — pub struct UpdateAgentRequest
+- create_agent · function · L44-L46 — pub fn create_agent(&self, request: CreateAgentRequest) -> Result<Agent, CortexError>
+- create_agent_as · function · L52-L119 — pub fn create_agent_as(
+- get_agent · function · L121-L123 — pub fn get_agent(&self, agent_id: &AgentId) -> Result<Agent, CortexError>
+- get_agent_as · function · L125-L138 — pub fn get_agent_as(
+- list_agents · function · L140-L142 — pub fn list_agents(&self) -> Result<Vec<Agent>, CortexError>
+- list_agents_as · function · L144-L153 — pub fn list_agents_as(&self, context: &CallContext) -> Result<Vec<Agent>, CortexError>
+- read_scope · function · L159-L173 — pub(crate) fn read_scope(
+- update_agent_config · function · L179-L187 — pub fn update_agent_config(
+- update_agent_as · function · L192-L201 — pub fn update_agent_as(
+- apply_agent_update · function · L203-L249 — fn apply_agent_update(
+- ensure_in_scope · function · L253-L267 — pub(crate) fn ensure_in_scope(
+- remove_agent · function · L271-L278 — pub fn remove_agent(&self, agent_id: &AgentId) -> Result<(), CortexError>
+- ensure_orchestrator_capable · function · L287-L312 — pub(crate) fn ensure_orchestrator_capable(
+- orchestrators_create_workers_only · function · L314-L322 — fn orchestrators_create_workers_only(correlation_id: &CorrelationId) -> CortexError
+- roles_are_the_users · function · L324-L332 — fn roles_are_the_users(correlation_id: &CorrelationId) -> CortexError
+- project_not_found · function · L334-L345 — pub(crate) fn project_not_found(
+- runtime_not_registered · function · L347-L358 — pub(crate) fn runtime_not_registered(
+- tests · module · L361-L1163 — mod tests
+- request · function · L368-L382 — fn request(
+- valid_request · function · L384-L386 — fn valid_request(name: &str, project_id: &ProjectId) -> CreateAgentRequest
+- config · function · L388-L393 — fn config(entries: &[(&str, &str)]) -> BTreeMap<String, String>
+- fixture_with_project · function · L395-L400 — fn fixture_with_project() -> (Fixture, ProjectId)
+- move_through · function · L402-L410 — fn move_through(fixture: &Fixture, agent_id: &AgentId, states: &[AgentState])
+- creating_an_agent_stores_it_in_created_and_publishes_only_agent_created · function · L413-L430 — fn creating_an_agent_stores_it_in_created_and_publishes_only_agent_created()
+- lists_agents_in_creation_order_each_created_under_its_own_correlation_id · function · L433-L449 — fn lists_agents_in_creation_order_each_created_under_its_own_correlation_id()
+- rejects_a_request_in_validation_order_and_persists_nothing · function · L452-L496 — fn rejects_a_request_in_validation_order_and_persists_nothing()
+- updating_keeps_the_agent_id_and_leaves_earlier_snapshots_unchanged · function · L499-L543 — fn updating_keeps_the_agent_id_and_leaves_earlier_snapshots_unchanged()
+- an_invalid_update_is_rejected_as_a_whole · function · L546-L581 — fn an_invalid_update_is_rejected_as_a_whole()
+- update_and_remove_are_refused_while_a_session_may_be_live_and_allowed_after · function · L584-L637 — fn update_and_remove_are_refused_while_a_session_may_be_live_and_allowed_after()
+- every_operation_on_a_removed_agent_reports_agent_not_found · function · L640-L675 — fn every_operation_on_a_removed_agent_reports_agent_not_found()
+- orchestrator_request · function · L683-L688 — fn orchestrator_request(project_id: &ProjectId, runtime_id: &str) -> CreateAgentRequest
+- unchanged · function · L690-L692 — fn unchanged(fixture: &Fixture, agents: usize)
+- an_orchestrator_is_created_only_where_the_runtime_declares_the_role_and_in_the_structured_mode · function · L695-L743 — fn an_orchestrator_is_created_only_where_the_runtime_declares_the_role_and_in_the_structured_mode()
+- the_role_changes_only_while_the_agent_has_no_live_session_and_only_where_it_can_be_kept · function · L746-L812 — fn the_role_changes_only_while_the_agent_has_no_live_session_and_only_where_it_can_be_kept()
+- an_orchestrator_is_started_with_its_role_and_never_without_the_mcp_server_or_the_capability · function · L815-L870 — fn an_orchestrator_is_started_with_its_role_and_never_without_the_mcp_server_or_the_capability()
+- cid · function · L872-L874 — fn cid() -> CorrelationId
+- an_authenticated_session_credential_carries_the_role_of_its_agent · function · L877-L895 — fn an_authenticated_session_credential_carries_the_role_of_its_agent()
+- an_orchestrator_creates_configures_and_starts_workers_of_its_own_project · function · L898-L990 — fn an_orchestrator_creates_configures_and_starts_workers_of_its_own_project()
+- an_orchestrator_cannot_make_an_orchestrator_change_a_role_or_leave_its_project · function · L993-L1082 — fn an_orchestrator_cannot_make_an_orchestrator_change_a_role_or_leave_its_project()
+- an_orchestrator_may_not_stop_interrupt_or_feed_an_agent_even_in_its_own_project · function · L1085-L1123 — fn an_orchestrator_may_not_stop_interrupt_or_feed_an_agent_even_in_its_own_project()
+- a_worker_agent_still_cannot_create_configure_or_start_agents · function · L1126-L1162 — fn a_worker_agent_still_cannot_create_configure_or_start_agents()

@@ -8,8 +8,14 @@ import styles from "./Notices.module.css";
  * preferences allow, inside the window, never as Windows notifications.
  */
 export function Notices({ onReviewApprovals }: { onReviewApprovals: () => void }) {
-  const { notices, dismiss } = useSettings();
+  const { notices: held, dismiss, approvals } = useSettings();
   const { objectives } = useTasks();
+  // A request decided since (by a person, a rule, YOLO or a timeout) no longer waits: its notice goes.
+  const notices = held.filter(
+    (notice) =>
+      notice.kind !== "approval_required" ||
+      !approvals?.some((approval) => approval.approval_id === notice.subject && approval.state !== "pending"),
+  );
   if (notices.length === 0) return null;
 
   const titleOf = (taskId: string) =>

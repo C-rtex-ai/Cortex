@@ -5,25 +5,26 @@
 - PLANNER_AGENT · constant · L33-L33 — const PLANNER_AGENT: &str = "planner";
 - RuntimePlanner · struct · L35-L42 — pub struct RuntimePlanner
 - new · function · L45-L58 — pub fn new(
-- propose · function · L62-L116 — fn propose(
-- origin · function · L118-L125 — fn origin(&self) -> PlannerOrigin
-- stop · function · L127-L129 — fn stop(&self)
-- instruction · function · L134-L178 — fn instruction(goal: &str) -> String
-- Answer · struct · L182-L188 — struct Answer
-- wait · function · L192-L224 — fn wait(
-- on_event · function · L228-L249 — fn on_event(&self, event: RuntimeEvent)
-- unavailable · function · L252-L263 — fn unavailable(runtime_id: &RuntimeId, correlation_id: &CorrelationId) -> CortexError
-- timed_out · function · L265-L273 — fn timed_out(timeout: Duration, correlation_id: &CorrelationId) -> CortexError
-- failed · function · L275-L283 — fn failed(reason: String, correlation_id: &CorrelationId) -> CortexError
-- cancelled · function · L285-L292 — fn cancelled(correlation_id: &CorrelationId) -> CortexError
-- lock · function · L294-L296 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
-- tests · module · L299-L463 — mod tests
-- PLAN · constant · L311-L311 — const PLAN: &str = r#"{"title":"Login","tasks":[{"key":"page","title":"Add the page"}]}"#;
-- cid · function · L313-L315 — fn cid() -> CorrelationId
-- project · function · L317-L324 — fn project() -> Project
-- planner_on · function · L327-L339 — fn planner_on(turns: FakeTurns, timeout: Duration) -> (RuntimePlanner, Arc<FakeRuntime>)
-- one_turn_answers_raw_with_the_fixed_instruction_and_the_session_ends · function · L342-L372 — fn one_turn_answers_raw_with_the_fixed_instruction_and_the_session_ends()
-- a_planner_that_does_not_answer_in_time_fails_and_its_session_ends · function · L375-L385 — fn a_planner_that_does_not_answer_in_time_fails_and_its_session_ends()
-- text_around_the_json_is_refused_and_a_failed_turn_is_an_error · function · L388-L411 — fn text_around_the_json_is_refused_and_a_failed_turn_is_an_error()
-- without_a_reference_runtime_that_reports_turns_there_is_no_planner · function · L414-L430 — fn without_a_reference_runtime_that_reports_turns_there_is_no_planner()
-- stopping_the_planner_ends_the_turn_in_progress_and_refuses_new_ones · function · L433-L462 — fn stopping_the_planner_ends_the_turn_in_progress_and_refuses_new_ones()
+- propose_in_context · function · L62-L117 — fn propose_in_context(
+- origin · function · L119-L126 — fn origin(&self) -> PlannerOrigin
+- stop · function · L128-L130 — fn stop(&self)
+- instruction · function · L136-L204 — fn instruction(goal: &str, context: &str) -> String
+- Answer · struct · L208-L214 — struct Answer
+- wait · function · L218-L250 — fn wait(
+- on_event · function · L254-L275 — fn on_event(&self, event: RuntimeEvent)
+- unavailable · function · L278-L289 — fn unavailable(runtime_id: &RuntimeId, correlation_id: &CorrelationId) -> CortexError
+- timed_out · function · L291-L299 — fn timed_out(timeout: Duration, correlation_id: &CorrelationId) -> CortexError
+- failed · function · L301-L309 — fn failed(reason: String, correlation_id: &CorrelationId) -> CortexError
+- cancelled · function · L311-L318 — fn cancelled(correlation_id: &CorrelationId) -> CortexError
+- lock · function · L320-L322 — fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+- tests · module · L325-L509 — mod tests
+- PLAN · constant · L337-L337 — const PLAN: &str = r#"{"title":"Login","tasks":[{"key":"page","title":"Add the page"}]}"#;
+- cid · function · L339-L341 — fn cid() -> CorrelationId
+- project · function · L343-L350 — fn project() -> Project
+- planner_on · function · L353-L365 — fn planner_on(turns: FakeTurns, timeout: Duration) -> (RuntimePlanner, Arc<FakeRuntime>)
+- one_turn_answers_raw_with_the_fixed_instruction_and_the_session_ends · function · L368-L398 — fn one_turn_answers_raw_with_the_fixed_instruction_and_the_session_ends()
+- the_context_package_reaches_the_planner_as_data_before_the_goal · function · L401-L418 — fn the_context_package_reaches_the_planner_as_data_before_the_goal()
+- a_planner_that_does_not_answer_in_time_fails_and_its_session_ends · function · L421-L431 — fn a_planner_that_does_not_answer_in_time_fails_and_its_session_ends()
+- text_around_the_json_is_refused_and_a_failed_turn_is_an_error · function · L434-L457 — fn text_around_the_json_is_refused_and_a_failed_turn_is_an_error()
+- without_a_reference_runtime_that_reports_turns_there_is_no_planner · function · L460-L476 — fn without_a_reference_runtime_that_reports_turns_there_is_no_planner()
+- stopping_the_planner_ends_the_turn_in_progress_and_refuses_new_ones · function · L479-L508 — fn stopping_the_planner_ends_the_turn_in_progress_and_refuses_new_ones()

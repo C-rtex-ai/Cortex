@@ -1,0 +1,75 @@
+/* Who is taking a turn now: one quiet line per agent above the field to write. */
+.activity {
+  flex: none;
+  margin: 0;
+  padding: 4px 16px;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.name {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.label {
+  white-space: nowrap;
+}
+
+.entry[data-activity="tools"] .label {
+  color: var(--healthy);
+}
+
+.entry[data-activity="waiting"] .label {
+  color: var(--failure);
+}
+
+.dots {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.dots span {
+  width: 4px;
+  height: 4px;
+  background: var(--text-secondary);
+  animation: blink 1.2s infinite ease-in-out;
+}
+
+.dots span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.dots span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes blink {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dots span {
+    animation: none;
+    opacity: 0.6;
+  }
+}

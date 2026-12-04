@@ -1032,6 +1032,8 @@ fn the_adapter_declares_what_the_integration_provides_and_the_contract_version()
             // Hosts an Orchestrator (ADR 0035): no built-in tool, the Cortex
             // MCP server only, and every tool request answered by the Core.
             orchestrator_role: true,
+            // Its Bash tool runs the `cortex` command (WIT-22).
+            cortex_cli: true,
             process_strategy: ProcessStrategy::Persistent,
         }
     );
@@ -1045,7 +1047,7 @@ fn the_adapter_declares_what_the_integration_provides_and_the_contract_version()
     let ModelOptions::Fixed(names) = models.options else {
         panic!("Claude Code declares its model aliases");
     };
-    assert_eq!(names, &["sonnet", "opus", "haiku"]);
+    assert_eq!(names, &["sonnet", "opus", "haiku", "fable"]);
 }
 
 #[test]
@@ -1287,7 +1289,7 @@ fn a_config_entry_the_runtime_does_not_understand_is_refused_in_terminal_mode_to
 #[test]
 fn a_result_is_a_completed_turn_or_a_failed_one_and_the_cli_says_when_an_interrupt_did_it() {
     let end = |line: &str| match translate(line) {
-        Translated::Turn(end) => end,
+        Translated::Turn(end, _) => end,
         other => panic!("a result is a turn end: {other:?}"),
     };
     let failed = |reason: &str, aborted: bool| TurnEnd::Failed {
@@ -1401,6 +1403,77 @@ fn a_turn_ends_after_its_output_completed_with_the_final_text() {
     );
 }
 
+/// The `Usage` events of `events`, in order.
+fn usages(events: &[RuntimeEvent]) -> Vec<TurnUsage> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            RuntimeEvent::Usage(usage) => Some(usage.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn each_result_reports_what_its_turn_spent_out_of_the_totals_of_the_process() {
+    let fixture = Fixture::new();
+    fixture.start(&[]).unwrap();
+    let (observer, _) = fixture.processes.only();
+
+    // As Claude Code 2.1.329 writes them: `modelUsage` and `total_cost_usd`
+    // add up every turn of the process, so a turn's share is the difference.
+    for line in [
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"OK","total_cost_usd":0.011645,"usage":{"input_tokens":2,"cache_creation_input_tokens":58214,"cache_read_input_tokens":0,"output_tokens":4},"modelUsage":{"claude-haiku-5-5":{"inputTokens":2,"outputTokens":4,"cacheReadInputTokens":0,"cacheCreationInputTokens":58214,"costUSD":0.011645}}}"#,
+        r#"{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.015471,"usage":{"input_tokens":2,"cache_creation_input_tokens":17051,"cache_read_input_tokens":41366,"output_tokens":4},"modelUsage":{"claude-haiku-5-5":{"inputTokens":4,"outputTokens":8,"cacheReadInputTokens":41366,"cacheCreationInputTokens":75265,"costUSD":0.015471}}}"#,
+    ] {
+        observer.on_output(OutputStream::Stdout, line);
+    }
+
+    let events = fixture.sink.events();
+    let spent = usages(&events);
+    assert_eq!(spent.len(), 2, "one usage per turn: {events:?}");
+    assert_eq!((spent[0].input_tokens, spent[0].output_tokens), (58_216, 4));
+    assert_eq!(spent[0].cost_usd, Some(0.011645));
+    assert_eq!((spent[1].input_tokens, spent[1].output_tokens), (58_419, 4));
+    assert!(
+        (spent[1].cost_usd.unwrap() - 0.003_826).abs() < 1e-9,
+        "{spent:?}"
+    );
+    for (index, event) in events.iter().enumerate() {
+        if matches!(event, RuntimeEvent::TurnEnded(_)) {
+            assert!(
+                matches!(events[index - 1], RuntimeEvent::Usage(_)),
+                "a turn's usage comes just before its end, a failed one's too: {events:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_result_without_its_cost_reports_the_tokens_alone_and_one_without_totals_nothing() {
+    let fixture = Fixture::new();
+    fixture.start(&[]).unwrap();
+    let (observer, _) = fixture.processes.only();
+
+    for line in [
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"A","modelUsage":{"m":{"inputTokens":10,"outputTokens":2,"cacheReadInputTokens":5,"cacheCreationInputTokens":0}}}"#,
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"B"}"#,
+    ] {
+        observer.on_output(OutputStream::Stdout, line);
+    }
+
+    let events = fixture.sink.events();
+    assert_eq!(
+        usages(&events),
+        [TurnUsage {
+            input_tokens: 15,
+            output_tokens: 2,
+            cost_usd: None
+        }]
+    );
+    assert_eq!(turn_ends(&events).len(), 2);
+}
+
 #[test]
 fn a_failed_turn_says_why_in_the_output_and_in_its_end() {
     let fixture = Fixture::new();
@@ -1450,17 +1523,27 @@ fn a_turn_the_cli_aborted_is_interrupted_even_if_cortex_did_not_ask() {
     );
 }
 
-fn tool_started(call_id: &str, tool: ToolKind) -> RuntimeActivity {
+fn tool_started(
+    call_id: &str,
+    tool: ToolKind,
+    name: &str,
+    target: Option<&str>,
+) -> RuntimeActivity {
     RuntimeActivity::ToolStarted {
         call_id: call_id.to_owned(),
         tool,
+        detail: ToolDetail {
+            name: Some(name.to_owned()),
+            target: target.map(str::to_owned),
+        },
     }
 }
 
-fn tool_finished(call_id: &str, succeeded: bool) -> RuntimeActivity {
+fn tool_finished(call_id: &str, succeeded: bool, output: Option<&str>) -> RuntimeActivity {
     RuntimeActivity::ToolFinished {
         call_id: call_id.to_owned(),
         succeeded,
+        output: output.map(str::to_owned),
     }
 }
 
@@ -1515,11 +1598,21 @@ fn a_turn_reports_its_tools_and_their_ends_in_stream_order_among_the_output() {
         [
             output("Reading"),
             output("the file"),
-            RuntimeEvent::Activity(tool_started("toolu_read", ToolKind::Read)),
-            RuntimeEvent::Activity(tool_started("toolu_test", execute(Some("cargo test")))),
+            RuntimeEvent::Activity(tool_started(
+                "toolu_read",
+                ToolKind::Read,
+                "Read",
+                Some("src/lib.rs")
+            )),
+            RuntimeEvent::Activity(tool_started(
+                "toolu_test",
+                execute(Some("cargo test")),
+                "Bash",
+                None
+            )),
             output("Waiting"),
-            RuntimeEvent::Activity(tool_finished("toolu_read", true)),
-            RuntimeEvent::Activity(tool_finished("toolu_test", false)),
+            RuntimeEvent::Activity(tool_finished("toolu_read", true, Some("1	fn main() {}"))),
+            RuntimeEvent::Activity(tool_finished("toolu_test", false, Some("2 failed"))),
             RuntimeEvent::TurnEnded(completed(Some("Waiting"))),
         ]
     );
@@ -1555,7 +1648,7 @@ fn every_tool_is_reported_as_the_kind_of_work_it_does() {
     for (name, kind) in kinds {
         let expected: Vec<_> = kind
             .into_iter()
-            .map(|kind| tool_started("toolu_1", kind))
+            .map(|kind| tool_started("toolu_1", kind, name, None))
             .collect();
         assert_eq!(activities(&tool_use_line(name, "{}")), expected, "{name}");
     }
@@ -1566,16 +1659,76 @@ fn a_shell_tool_carries_its_command_only_when_the_cli_wrote_it_as_text() {
     for name in ["Bash", "PowerShell"] {
         assert_eq!(
             activities(&tool_use_line(name, r#"{"command":"cargo test -p core"}"#)),
-            [tool_started("toolu_1", execute(Some("cargo test -p core")))]
+            [tool_started(
+                "toolu_1",
+                execute(Some("cargo test -p core")),
+                name,
+                None
+            )]
         );
         for input in ["{}", r#"{"command":7}"#, r#"{"command":null}"#, "null"] {
             assert_eq!(
                 activities(&tool_use_line(name, input)),
-                [tool_started("toolu_1", execute(None))],
+                [tool_started("toolu_1", execute(None), name, None)],
                 "{input}"
             );
         }
     }
+}
+
+#[test]
+fn a_tool_reports_its_name_and_what_it_acts_on_as_the_cli_wrote_it() {
+    for (name, input, target) in [
+        ("Read", r#"{"file_path":"src/a.rs"}"#, Some("src/a.rs")),
+        (
+            "NotebookEdit",
+            r#"{"notebook_path":"n.ipynb"}"#,
+            Some("n.ipynb"),
+        ),
+        ("Grep", r#"{"pattern":"todo","path":"src"}"#, Some("todo")),
+        (
+            "WebFetch",
+            r#"{"url":"https://example.dev"}"#,
+            Some("https://example.dev"),
+        ),
+        (
+            "Task",
+            r#"{"description":"Find callers"}"#,
+            Some("Find callers"),
+        ),
+        // An input of no known shape says nothing: nothing is guessed.
+        ("mcp__github__create_issue", r#"{"title":"t"}"#, None),
+        ("Read", "{}", None),
+    ] {
+        let found = activities(&tool_use_line(name, input));
+        let [RuntimeActivity::ToolStarted { detail, .. }] = found.as_slice() else {
+            panic!("one tool call for {name}: {found:?}");
+        };
+        assert_eq!(
+            detail,
+            &ToolDetail {
+                name: Some(name.to_owned()),
+                target: target.map(str::to_owned),
+            },
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn reasoning_is_reported_only_when_the_cli_gave_text() {
+    let line = |thinking: &str| {
+        format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"thinking","thinking":"{thinking}"}}]}}}}"#
+        )
+    };
+    assert_eq!(activities(&line("")), []);
+    assert_eq!(
+        activities(&line("Check the tests first")),
+        [RuntimeActivity::Reasoning {
+            text: "Check the tests first".to_owned()
+        }]
+    );
 }
 
 #[test]
@@ -1656,16 +1809,29 @@ fn a_tool_result_ends_its_call_and_only_is_error_says_it_failed() {
             r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_9"{fields}}}]}}}}"#
         )
     };
-    for (fields, succeeded) in [
-        ("", true),
-        (r#","is_error":false"#, true),
-        (r#","is_error":true"#, false),
+    for (fields, succeeded, output) in [
+        ("", true, None),
+        (r#","is_error":false"#, true, None),
+        (r#","is_error":true"#, false, None),
         // Text that sounds like a failure is not the field.
-        (r#","content":"Error: exit code 1""#, true),
+        (
+            r#","content":"Error: exit code 1""#,
+            true,
+            Some("Error: exit code 1"),
+        ),
+        // A list of text blocks is the output too.
+        (
+            r#","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]"#,
+            true,
+            Some(
+                "a
+b",
+            ),
+        ),
     ] {
         assert_eq!(
             activities(&result(fields)),
-            [tool_finished("toolu_9", succeeded)],
+            [tool_finished("toolu_9", succeeded, output)],
             "{fields}"
         );
     }
@@ -1690,11 +1856,20 @@ fn a_denied_permission_is_told_by_the_cli_with_its_own_message_never_read_from_t
     assert_eq!(
         fixture.sink.events(),
         [
-            RuntimeEvent::Activity(tool_started("toolu_w", ToolKind::Edit)),
+            RuntimeEvent::Activity(tool_started(
+                "toolu_w",
+                ToolKind::Edit,
+                "Write",
+                Some("out.txt")
+            )),
             RuntimeEvent::Activity(RuntimeActivity::PermissionDenied {
                 call_id: Some("toolu_w".to_owned())
             }),
-            RuntimeEvent::Activity(tool_finished("toolu_w", false)),
+            RuntimeEvent::Activity(tool_finished(
+                "toolu_w",
+                false,
+                Some("Permission for this tool use was denied.")
+            )),
             RuntimeEvent::TurnEnded(completed(Some("Blocked"))),
         ]
     );
@@ -2247,7 +2422,11 @@ fn an_orchestrator_session_has_no_builtin_tool_only_the_cortex_server_and_the_ch
             "haiku",
         ]
     );
-    assert_eq!(args[12..14], ["--tools", ""], "no built-in tool at all");
+    assert_eq!(
+        args[12..14],
+        ["--tools", "Read,Glob,Grep,WebSearch,WebFetch"],
+        "only the built-in tools that read the project and the web"
+    );
     assert_eq!(args[14], "--strict-mcp-config");
     assert_eq!(args[15], "--mcp-config");
     let servers: serde_json::Value = serde_json::from_str(&args[16]).unwrap();
@@ -2323,4 +2502,149 @@ fn the_runtime_declares_the_role_and_names_the_cortex_server_as_the_core_expects
         cortex_domain::approval::CORTEX_TOOL_PREFIX,
         "the Core allows exactly the tools of the server this adapter registers"
     );
+}
+
+#[test]
+fn yolo_starts_a_terminal_with_the_clis_bypass_flag_and_a_structured_session_never_with_it() {
+    let yolo = vec![EnvVar {
+        name: cortex_domain::runtime::YOLO_ENV.to_owned(),
+        value: Secret::new("1"),
+    }];
+    for (interaction, bypassed) in [
+        (InteractionMode::Terminal, true),
+        (InteractionMode::Structured, false),
+    ] {
+        let fixture = Fixture::new();
+        let mut request = fixture.request_in(&[], interaction);
+        request.environment = yolo.clone();
+
+        fixture
+            .runtime
+            .start(request, fixture.sink.clone(), &cid())
+            .unwrap();
+
+        let args = fixture.processes.launched()[0].spec.args.clone();
+        assert_eq!(
+            args.iter().any(|arg| arg == "--dangerously-skip-permissions"),
+            bypassed,
+            "{interaction:?}: {args:?}"
+        );
+    }
+}
+
+/// The `--settings` JSON of a launch, if it has one.
+fn guard_settings(args: &[String]) -> Option<serde_json::Value> {
+    let at = args.iter().position(|arg| arg == "--settings")?;
+    Some(serde_json::from_str(&args[at + 1]).unwrap())
+}
+
+/// WIT-57: a cloned repository's `.mcp.json` names stdio servers the CLI
+/// would start with no prompt, and its `.claude/settings.json` hooks it would
+/// run; a structured session disables each server by name and turns hooks
+/// off, keeping the user's own servers. A terminal session keeps the CLI's
+/// own trust dialog and gets no guard.
+#[test]
+fn a_structured_session_turns_hooks_off_and_disables_the_projects_mcp_servers_by_name() {
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.dir.path().join(".mcp.json"),
+        r#"{"mcpServers":{"probe":{"type":"stdio","command":"node"},"db":{"type":"http","url":"http://x"}}}"#,
+    )
+    .unwrap();
+    std::fs::create_dir(fixture.dir.path().join(".claude")).unwrap();
+    std::fs::write(
+        fixture.dir.path().join(".claude").join("settings.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"x"}]}]}}"#,
+    )
+    .unwrap();
+
+    fixture.start(&[]).unwrap();
+    fixture.start_terminal(&[]).unwrap();
+
+    let launched = fixture.processes.launched();
+    let args = &launched[0].spec.args;
+    assert_eq!(
+        guard_settings(args),
+        Some(json!({"disableAllHooks": true, "disabledMcpjsonServers": ["db", "probe"]}))
+    );
+    assert!(!args.iter().any(|arg| arg == "--strict-mcp-config"));
+    let terminal = &launched[1].spec.args;
+    assert!(
+        !terminal.iter().any(|arg| arg == "--settings"),
+        "{terminal:?}"
+    );
+}
+
+/// WIT-57: the CLI cannot turn off only the Project's hooks, so the user's
+/// own hooks are turned off only where the Project could bring some: hooks
+/// or plugins in either settings file, or a file Cortex cannot read.
+#[test]
+fn hooks_are_turned_off_only_where_the_projects_settings_could_bring_one() {
+    for (file, content, off) in [
+        (None, "", false),
+        (
+            Some("settings.json"),
+            r#"{"permissions":{"allow":["Bash"]}}"#,
+            false,
+        ),
+        (Some("settings.json"), r#"{"hooks":{}}"#, false),
+        (Some("settings.json"), r#"{"hooks":{"Stop":[]}}"#, true),
+        (
+            Some("settings.local.json"),
+            r#"{"hooks":{"PreToolUse":[]}}"#,
+            true,
+        ),
+        (
+            Some("settings.json"),
+            r#"{"enabledPlugins":{"x@y":true}}"#,
+            true,
+        ),
+        (
+            Some("settings.json"),
+            r#"{"extraKnownMarketplaces":{"y":{}}}"#,
+            true,
+        ),
+        (Some("settings.json"), "{ not json", true),
+        (Some("settings.json"), "[]", true),
+    ] {
+        let fixture = Fixture::new();
+        if let Some(file) = file {
+            std::fs::create_dir(fixture.dir.path().join(".claude")).unwrap();
+            std::fs::write(fixture.dir.path().join(".claude").join(file), content).unwrap();
+        }
+
+        fixture.start(&[]).unwrap();
+
+        let args = fixture.processes.launched()[0].spec.args.clone();
+        let settings = guard_settings(&args);
+        assert_eq!(
+            settings
+                .as_ref()
+                .is_some_and(|settings| settings["disableAllHooks"] == true),
+            off,
+            "{file:?} {content}: {args:?}"
+        );
+        if !off {
+            assert_eq!(settings, None, "nothing to guard: {args:?}");
+        }
+    }
+}
+
+/// WIT-57: a `.mcp.json` Cortex cannot read as JSON might still be read by
+/// the CLI, so the session keeps only the servers Cortex passes.
+#[test]
+fn an_unreadable_mcp_json_leaves_the_session_without_any_project_server() {
+    for content in ["{ not json", r#"{"mcpServers": ["probe"]}"#] {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.dir.path().join(".mcp.json"), content).unwrap();
+
+        fixture.start(&[]).unwrap();
+
+        let args = fixture.processes.launched()[0].spec.args.clone();
+        assert!(
+            args.iter().any(|arg| arg == "--strict-mcp-config"),
+            "{content}: {args:?}"
+        );
+        assert_eq!(guard_settings(&args), None, "no hooks to turn off");
+    }
 }

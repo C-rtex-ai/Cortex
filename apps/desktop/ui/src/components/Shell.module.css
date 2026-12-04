@@ -1,4 +1,5 @@
 .shell {
+  position: relative;
   height: 100vh;
   display: flex;
   overflow: hidden;
@@ -6,9 +7,34 @@
   color: var(--text);
 }
 
+/* YOLO keeps its warning strip on every page (ADR 0043). */
+.shell.withBanner {
+  --yolo-bar-height: 28px;
+  box-sizing: border-box;
+  padding-top: var(--yolo-bar-height);
+}
+
 .main {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* A page that comes in rises a little; the title bar above it stays still. */
+.main > :not(header) {
+  animation: view-in var(--dur-slow) var(--ease-out) both;
+}
+
+@keyframes view-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .main > :not(header) {
+    animation: none;
+  }
 }

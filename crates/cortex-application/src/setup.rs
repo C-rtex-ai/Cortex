@@ -278,7 +278,7 @@ impl RuntimeSetupBoard {
     /// Starts a check of each runtime that has none yet (`all`: of each one),
     /// except those an install job is working on and those a check is
     /// running for (its result is as fresh). Returns at once.
-    fn check(self: &Arc<Self>, all: bool) {
+    pub(crate) fn check(self: &Arc<Self>, all: bool) {
         let mut started = Vec::new();
         {
             let mut state = self.state();
@@ -375,8 +375,19 @@ impl RuntimeSetupBoard {
                 });
             }
         };
-        let (Some(setup), Some(executable)) = (runtime.setup(), report.executable) else {
-            // Nothing to ask: what health says is all that is known.
+        let Some(setup) = runtime.setup() else {
+            // Nothing to ask: what health and the adapter know is all there
+            // is, and it is shown (QA B-09: Cursor showed no executable).
+            return Some(Check {
+                at,
+                found: Found::Answering {
+                    executable: report.executable,
+                    version: runtime.identity().cli_version,
+                    sign_in: SignIn::Unknown,
+                },
+            });
+        };
+        let Some(executable) = report.executable else {
             return Some(Check {
                 at,
                 found: Found::Answering {
@@ -500,6 +511,45 @@ impl RuntimeSetupBoard {
             Ok(()) => Ok(()),
             Err(error) => Err(self.abandon_job(&selected, &error, correlation_id)),
         }
+    }
+
+    /// Runs `work` as the install job (WIT-59): Ponytail and the Obscura
+    /// browser install through the same job as the CLIs, so only one install
+    /// runs at a time, `cancel_runtime_install` cancels it, and the Core waits
+    /// for it, cancelled, when it shuts down. Refused while a job runs.
+    pub(crate) fn run_job(
+        self: &Arc<Self>,
+        correlation_id: &CorrelationId,
+        work: impl FnOnce(&dyn CommandPort, &AtomicBool) + Send + 'static,
+    ) -> Result<(), CortexError> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut state = self.state();
+            if state.stopping {
+                return Err(stopping(correlation_id));
+            }
+            if state.job.is_some() {
+                return Err(busy(correlation_id));
+            }
+            state.job = Some(Arc::clone(&cancel));
+        }
+        let board = Arc::clone(self);
+        let job = move || {
+            work(board.commands.as_ref(), &cancel);
+            board.state().job = None;
+            board.job_ended.notify_all();
+        };
+        self.spawn()("cortex-setup-install", Box::new(job)).map_err(|error| {
+            self.state().job = None;
+            self.job_ended.notify_all();
+            CortexError::new(
+                "setup.thread_not_started",
+                ErrorCategory::Internal,
+                "The install could not start: the system refused to create a thread",
+                correlation_id,
+            )
+            .with_cause(error)
+        })
     }
 
     /// The thread of the install job could not be created: nothing was
@@ -920,7 +970,7 @@ impl RuntimeSetupBoard {
         );
     }
 
-    fn view(&self, first_run: bool) -> RuntimeSetupView {
+    pub(crate) fn view(&self, first_run: bool) -> RuntimeSetupView {
         let state = self.state();
         let runtimes = self
             .runtimes

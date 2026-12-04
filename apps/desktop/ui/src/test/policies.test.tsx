@@ -1,252 +1,140 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import type { HookDto, HookRunDto } from "../api/types";
-import { FakeCore, errorDto, makeAgent, makeProject } from "./fakeCore";
-import { renderApp } from "./renderApp";
+import { FakeCore, makeAgent, makeInsights, makeInstruction, makeProject } from "./fakeCore";
+import { openPage, renderApp } from "./renderApp";
 
-async function open(core: FakeCore, name: "Hooks" | "Behaviours") {
+// Behaviours (WIT-61): the project's instruction files and the behaviours of behaviors.json, each with a switch.
+// The Hooks page shows the agent CLIs' own hooks now; it has tests of its own in hooks.test.tsx.
+
+const PROJECT = makeProject({ project_id: "project-1", name: "Cortex" });
+
+async function openBehaviours(core: FakeCore) {
   const rendered = await renderApp(core);
-  await rendered.user.click(screen.getByRole("button", { name }));
-  await screen.findByRole("heading", { name });
+  await openPage(rendered.user, "Behaviours");
+  await screen.findByRole("heading", { level: 1, name: "Behaviours" });
   return rendered;
 }
 
-const cellsOf = (row: HTMLElement) => within(row).getAllByRole("cell").map((cell) => cell.textContent);
+const fileRow = (path: string) => screen.getByText(path, { selector: "span" }).closest("li")!;
 
-function rows(table: string): HTMLElement[] {
-  return within(screen.getByRole("table", { name: table })).getAllByRole("row").slice(1);
-}
+describe("Behaviours page: instruction files", () => {
+  function seeded(instructions = [makeInstruction()]) {
+    const core = new FakeCore({ projects: [PROJECT] });
+    core.insights.set(PROJECT.project_id, makeInsights(PROJECT, { instructions }));
+    return core;
+  }
 
-function hook(overrides: Partial<HookDto> = {}): HookDto {
-  return {
-    name: "done-notify",
-    scope: { kind: "global", target: null },
-    enabled: true,
-    trigger: "task.completed",
-    order: 0,
-    filter: [],
-    action: { kind: "notify", text: "A task completed", agent_id: null, task_type: null, priority: null },
-    timeout_ms: 10000,
-    ...overrides,
-  };
-}
+  it("lists the files of the project, each with a switch that gives it to the agents", async () => {
+    const agents = makeInstruction({ path: "AGENTS.md" });
+    const claude = makeInstruction({ path: "CLAUDE.md", format: "claude_md", format_label: "CLAUDE.md", state: "included" });
+    const core = seeded([agents, claude]);
+    const { user } = await openBehaviours(core);
 
-function run(overrides: Partial<HookRunDto> = {}): HookRunDto {
-  return {
-    at: "2026-10-17T15:00:00.000Z",
-    hook: "done-notify",
-    trigger: "task.completed",
-    outcome: "executed",
-    code: null,
-    message: "A task completed",
-    duration_ms: 3,
-    origin: ["done-notify"],
-    effect: null,
-    ...overrides,
-  };
-}
+    const list = await screen.findByRole("list", { name: "Instruction files" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByRole("switch", { name: "Give CLAUDE.md to agents" })).toBeChecked();
+    const off = screen.getByRole("switch", { name: "Give AGENTS.md to agents" });
+    expect(off).not.toBeChecked();
 
-describe("Hooks screen", () => {
-  it("lists the hooks in their order with their action, scope, filter, timeout and state", async () => {
-    const project = makeProject({ project_id: "project-1", name: "Cortex" });
-    const alpha = makeAgent({ display_name: "alpha", project_id: "project-1" });
-    const core = new FakeCore({ projects: [project], agents: [alpha] });
-    core.hooks.hooks = [
-      hook({ name: "first", order: -1, filter: [{ field: "task_type", value: "test" }] }),
-      hook({
-        name: "follow-up",
-        scope: { kind: "project", target: "project-1" },
-        trigger: "task.failed",
-        action: { kind: "create_task", text: "Investigate", agent_id: alpha.agent_id, task_type: "analysis", priority: "high" },
-        timeout_ms: 2500,
-      }),
-      hook({
-        name: "ping",
-        enabled: false,
-        scope: { kind: "agent", target: alpha.agent_id },
-        trigger: "agent.ready",
-        action: { kind: "send_message", text: "hello", agent_id: alpha.agent_id, task_type: null, priority: null },
-      }),
-    ];
+    await user.click(off);
+    await waitFor(() =>
+      expect(core.callsTo("setProjectInstruction")).toEqual([["project-1", "AGENTS.md", true, agents.fingerprint]]),
+    );
+  });
 
-    await open(core, "Hooks");
+  it("shows the file's text as text, never as markup, only when asked", async () => {
+    const core = seeded([makeInstruction({ preview: "<b>bold</b> & <script>x</script>" })]);
+    const { user } = await openBehaviours(core);
 
-    const [first, followUp, ping] = rows("Hooks");
-    expect(cellsOf(first)).toEqual([
-      "firstNotify: A task completed",
-      "task.completed",
-      "global",
-      "-1",
-      "task_type = test",
-      "10000 ms",
-      "enabled",
+    const preview = await screen.findByRole("button", { name: "Preview AGENTS.md" });
+    expect(preview).toHaveAttribute("aria-expanded", "false");
+    await user.click(preview);
+    expect(within(fileRow("AGENTS.md")).getByText("<b>bold</b> & <script>x</script>")).toBeInTheDocument();
+    expect(document.querySelector("b")).toBeNull();
+  });
+
+  it("marks a changed file, a masked secret and hidden characters, and cannot give an unavailable file", async () => {
+    const core = seeded([
+      makeInstruction({ path: "AGENTS.md", state: "changed", secret_like: true, hidden_characters: true }),
+      makeInstruction({ path: "legacy/AGENTS.md", folder: "legacy", state: "unavailable", problem_text: "Too large", preview: null }),
     ]);
-    expect(cellsOf(followUp)).toEqual([
-      "follow-upTask (analysis, high on alpha): Investigate",
-      "task.failed",
-      "project Cortex",
-      "0",
-      "—",
-      "2500 ms",
-      "enabled",
-    ]);
-    expect(cellsOf(ping).slice(0, 3)).toEqual(["pingMessage to alpha: hello", "agent.ready", "agent alpha"]);
-    expect(cellsOf(ping)[6]).toBe("disabled");
-    expect(screen.getByText("3 hooks")).toBeInTheDocument();
+    await openBehaviours(core);
+
+    const changed = await screen.findByRole("switch", { name: "Give AGENTS.md to agents" });
+    const row = within(fileRow("AGENTS.md"));
+    expect(row.getByText("Changed: switch on again to approve")).toBeInTheDocument();
+    expect(row.getByText("Secret masked")).toBeInTheDocument();
+    expect(row.getByText("Hidden characters")).toBeInTheDocument();
+    expect(changed).not.toBeChecked();
+
+    expect(screen.getByRole("switch", { name: "Give legacy/AGENTS.md to agents" })).toBeDisabled();
+    expect(within(fileRow("legacy/AGENTS.md")).getByText("Too large")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Preview legacy/AGENTS.md" })).toBeDisabled();
   });
 
-  it("explains where hooks.json is when there are none, and lists the entries that are not valid", async () => {
-    const core = new FakeCore();
-    await open(core, "Hooks");
-    expect(screen.getByText(/No hooks\. Add them to .*hooks\.json; Cortex reads it when it starts\./)).toBeInTheDocument();
-    expect(screen.getByText("No hook has run since Cortex started.")).toBeInTheDocument();
-    expect(screen.queryByRole("table", { name: "Hooks that are not valid" })).not.toBeInTheDocument();
+  it("says so when the project holds no instruction file", async () => {
+    await openBehaviours(seeded([]));
+    expect(await screen.findByText("No CLAUDE.md or AGENTS.md in this project.")).toBeInTheDocument();
   });
 
-  it("shows the invalid entries with their position and reason", async () => {
-    const core = new FakeCore();
-    core.hooks.invalid = [
-      { index: 1, name: "shell", problem: "unknown variant `run_command`" },
-      { index: null, name: null, problem: "the file is not a valid record" },
-    ];
-    await open(core, "Hooks");
-
-    expect(screen.getByText("No valid hooks. The entries listed below are not valid.")).toBeInTheDocument();
-    expect(rows("Hooks that are not valid").map(cellsOf)).toEqual([
-      ["#2", "shell", "unknown variant `run_command`"],
-      ["file", "—", "the file is not a valid record"],
-    ]);
-  });
-
-  it("lists the latest runs, newest first, with the result, duration and what they did", async () => {
-    const core = new FakeCore();
-    core.hooks.hooks = [hook()];
-    core.hooks.runs = [
-      run({
-        hook: "follow-up",
-        outcome: "failed",
-        code: "hook.recursion_blocked",
-        message: "the event was caused by this hook",
-        duration_ms: 0,
-        origin: ["follow-up"],
-      }),
-      run({ hook: "follow-up", message: null, effect: "task t-9", origin: ["a", "follow-up"] }),
-      run(),
-    ];
-    await open(core, "Hooks");
-
-    const [blocked, created, notified] = rows("Recent runs").map(cellsOf);
-    expect(blocked.slice(1)).toEqual([
-      "follow-up",
-      "task.completed",
-      "hook.recursion_blocked",
-      "0 ms",
-      "the event was caused by this hook",
-    ]);
-    expect(created.slice(1)).toEqual(["follow-up", "task.completed", "executed", "3 ms", "task t-9 · chain a → follow-up"]);
-    expect(notified[5]).toBe("A task completed");
-  });
-
-  it("reads again when the Core announces a run", async () => {
-    const core = new FakeCore();
-    core.hooks.hooks = [hook()];
-    await open(core, "Hooks");
-    expect(screen.getByText("No hook has run since Cortex started.")).toBeInTheDocument();
-
-    core.hooks.runs = [run()];
-    act(() => core.emit("hook.executed", { hook: "done-notify" }));
-
-    await waitFor(() => expect(rows("Recent runs")).toHaveLength(1));
-  });
-
-  it("shows why it could not read the hooks", async () => {
-    const core = new FakeCore();
-    core.listHooks = async () => {
-      throw errorDto("core.not_ready", "The Core is DRAINING and does not accept commands");
-    };
-    await open(core, "Hooks");
-    expect(await screen.findByText(/The Core is DRAINING/)).toBeInTheDocument();
+  it("asks for a project when none is connected", async () => {
+    await openBehaviours(new FakeCore({ projects: [] }));
+    expect(await screen.findByText("Connect a project to see its CLAUDE.md and AGENTS.md files.")).toBeInTheDocument();
   });
 });
 
-describe("Behaviours screen", () => {
+describe("Behaviours page: behaviours", () => {
   function seeded() {
-    const project = makeProject({ project_id: "project-1", name: "Cortex" });
-    const alpha = makeAgent({ display_name: "alpha", project_id: "project-1" });
-    const core = new FakeCore({ projects: [project], agents: [alpha] });
+    const alpha = makeAgent({ display_name: "alpha", project_id: PROJECT.project_id });
+    const core = new FakeCore({ projects: [PROJECT], agents: [alpha] });
     core.behaviours = {
       behaviors: [
         {
           name: "patient",
           scope: { kind: "global", target: null },
           enabled: true,
-          settings: [
-            { field: "retry.max_retries", value: "3" },
-            { field: "idle.release_after_secs", value: "600 s" },
-          ],
+          settings: [{ field: "retry.max_retries", value: "3" }],
         },
         {
           name: "reviewed",
-          scope: { kind: "project", target: "project-1" },
+          scope: { kind: "project", target: PROJECT.project_id },
           enabled: false,
           settings: [{ field: "review.required", value: "yes" }],
         },
       ],
       invalid: [{ index: 2, name: "typo", problem: "unknown field `retyr`" }],
-      ignored_permissions: [{ index: 0, name: "patient", requested: ["git.force_push", "allow"], critical: ["git.force_push"] }],
+      ignored_permissions: [],
       conflicts: [{ field: "retry.backoff_ms", level: "project", behaviors: ["a", "b"] }],
     };
-    core.effectiveBehaviours.set(alpha.agent_id, {
-      agent_id: alpha.agent_id,
-      review_enforced: false,
-      settings: [
-        { field: "retry.max_retries", value: "3", level: "global", behavior: "patient" },
-        { field: "retry.backoff_ms", value: "5000 ms", level: "default", behavior: null },
-        { field: "review.required", value: "yes", level: "project", behavior: "reviewed" },
-      ],
-    });
-    return { core, alpha };
+    return core;
   }
 
-  it("lists the behaviours with their settings, the invalid entries, the ignored permissions and the conflicts", async () => {
-    const { core } = seeded();
-    await open(core, "Behaviours");
+  it("lists the behaviours with their settings and a switch, the invalid entries and the conflicts", async () => {
+    const core = seeded();
+    await openBehaviours(core);
 
-    const [patient, reviewed] = rows("Behaviours").map(cellsOf);
-    expect(patient).toEqual(["patient", "global", "retry.max_retries 3idle.release_after_secs 600 s", "enabled"]);
-    expect(reviewed).toEqual(["reviewed", "project Cortex", "review.required yes", "disabled"]);
-    expect(rows("Behaviours that are not valid").map(cellsOf)).toEqual([["#3", "typo", "unknown field `retyr`"]]);
-    expect(rows("Permissions ignored").map(cellsOf)).toEqual([["patient", "git.force_push, allow", "git.force_push"]]);
-    expect(rows("Conflicts").map(cellsOf)).toEqual([["retry.backoff_ms", "project", "a, b"]]);
+    const list = await screen.findByRole("list", { name: "Behaviours" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByRole("switch", { name: "Behaviour patient" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Behaviour reviewed" })).not.toBeChecked();
     expect(screen.getByText("2 behaviours")).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Behaviours that are not valid" })).toHaveTextContent("unknown field `retyr`");
+    expect(screen.getByRole("status")).toHaveTextContent("Conflicting values for retry.backoff_ms: neither applies.");
+    // No effective set any more: what applies to an agent is not listed here.
+    expect(screen.queryByRole("table", { name: "Effective values" })).toBeNull();
   });
 
-  it("shows what the behaviours decide for the chosen agent, with where each value comes from", async () => {
-    const { core, alpha } = seeded();
-    const { user } = await open(core, "Behaviours");
-    expect(screen.getByText("Choose an agent to see what the behaviours decide for it.")).toBeInTheDocument();
+  it("turns a behaviour on through the Core", async () => {
+    const core = seeded();
+    const { user } = await openBehaviours(core);
 
-    await user.selectOptions(screen.getByLabelText("Agent"), alpha.agent_id);
-
-    await screen.findByRole("table", { name: "Effective values" });
-    expect(rows("Effective values").map(cellsOf)).toEqual([
-      ["retry.max_retries", "3", "global · patient"],
-      ["retry.backoff_ms", "5000 ms", "default"],
-      ["review.required", "yes", "project · reviewed"],
-    ]);
-    expect(screen.getByRole("status")).toHaveTextContent("Review is required but not applied yet");
-    expect(core.calls.some((call) => call.method === "listBehaviours" && call.args[0] === alpha.agent_id)).toBe(true);
+    await user.click(await screen.findByRole("switch", { name: "Behaviour reviewed" }));
+    await waitFor(() => expect(core.callsTo("setBehaviourEnabled")).toEqual([["reviewed", true]]));
   });
 
-  it("explains where behaviors.json is when there are none", async () => {
-    const core = new FakeCore();
-    await open(core, "Behaviours");
-    expect(
-      screen.getByText(
-        /No behaviours yet\. Add them to the file behaviors\.json \(.*behaviors\.json\); Cortex reads it when it starts\./,
-      ),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("table", { name: "Conflicts" })).not.toBeInTheDocument();
+  it("says Cortex uses its defaults when there is no behaviour", async () => {
+    await openBehaviours(new FakeCore());
+    expect(await screen.findByText("No behaviours yet. Cortex uses its defaults.")).toBeInTheDocument();
   });
 });

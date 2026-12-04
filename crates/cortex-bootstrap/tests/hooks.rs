@@ -300,7 +300,7 @@ fn real_claude_code_runs_a_hooked_task_then_is_released_when_idle() {
     )
     .unwrap();
     common::seed_verified_project(&setup.data_dir(), &setup.project_dir());
-    let core = cortex_bootstrap::start(BootOptions {
+    let core = cortex_bootstrap::start_isolated(BootOptions {
         data_dir: Some(setup.data_dir()),
     })
     .unwrap();

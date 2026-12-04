@@ -19,7 +19,7 @@ import styles from "./SwitchWorkspaceDialog.module.css";
  */
 export function SwitchWorkspaceDialog({ onClose }: { onClose: () => void }) {
   const { state } = useAgents();
-  const { listWorkspaces, switchWorkspace, failure, dismissFailure } = useWorkspace();
+  const { listWorkspaces, switchWorkspace, pickWorkspaceFolder, failure, dismissFailure } = useWorkspace();
   const titleId = useId();
   const pathInput = useRef<HTMLInputElement>(null);
   const [path, setPath] = useState("");
@@ -63,6 +63,17 @@ export function SwitchWorkspaceDialog({ onClose }: { onClose: () => void }) {
     } catch (reason) {
       setError(toErrorDto(reason));
       setSwitching(false);
+    }
+  };
+
+  // The chosen folder only fills the field: the switch still waits for the button, since it stops the running Agents.
+  const browse = async () => {
+    setError(null);
+    try {
+      const folder = await pickWorkspaceFolder();
+      if (folder !== null) setPath(folder);
+    } catch (reason) {
+      setError(toErrorDto(reason));
     }
   };
 
@@ -120,18 +131,23 @@ export function SwitchWorkspaceDialog({ onClose }: { onClose: () => void }) {
 
         <Field label="Folder" hint="Each workspace keeps its own agents, projects and settings. A new folder starts empty.">
           {(control) => (
-            <input
-              {...control}
-              ref={pathInput}
-              className={`${dialogStyles.input} ${dialogStyles.mono}`}
-              type="text"
-              spellCheck={false}
-              autoComplete="off"
-              placeholder="D:\Cortex\client-a"
-              value={path}
-              disabled={switching}
-              onChange={(event) => setPath(event.target.value)}
-            />
+            <div className={styles.folder}>
+              <input
+                {...control}
+                ref={pathInput}
+                className={`${dialogStyles.input} ${dialogStyles.mono}`}
+                type="text"
+                spellCheck={false}
+                autoComplete="off"
+                placeholder="D:\Cortex\client-a"
+                value={path}
+                disabled={switching}
+                onChange={(event) => setPath(event.target.value)}
+              />
+              <Button onClick={browse} disabled={switching}>
+                Browse…
+              </Button>
+            </div>
           )}
         </Field>
 

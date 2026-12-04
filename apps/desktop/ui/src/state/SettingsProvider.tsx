@@ -47,6 +47,10 @@ interface SettingsApi {
   savePreferences(update: PreferencesUpdate): Promise<void>;
   /** Allows or denies a waiting request, then reads the list again (also when it fails: it may be gone). */
   decide(approvalId: string, allow: boolean): Promise<void>;
+  /** YOLO (ADR 0043): every permission request is allowed at once. Off until the Core says otherwise. */
+  yolo: boolean;
+  /** Turns YOLO on or off; rejects with the Core's error and keeps the state it had. */
+  setYolo(enabled: boolean): Promise<void>;
   openLogsFolder(): Promise<void>;
 }
 
@@ -93,6 +97,7 @@ export function SettingsProvider({ client, children }: { client: CortexClient; c
   const [preferences, setPreferences] = useState<PreferencesDto | null>(null);
   const [approvals, setApprovals] = useState<ApprovalDto[] | null>(null);
   const [error, setError] = useState<ErrorDto | null>(null);
+  const [yolo, setYoloState] = useState(false);
   const [notices, setNotices] = useState<Notice[]>([]);
   const preferencesRef = useRef<PreferencesDto | null>(null);
   const nextNotice = useRef(1);
@@ -124,6 +129,14 @@ export function SettingsProvider({ client, children }: { client: CortexClient; c
     let unlisten: (() => void) | undefined;
     void readSettings();
     void readApprovals();
+    client.getYolo().then(
+      (on) => {
+        if (!disposed) setYoloState(on);
+      },
+      (reason) => {
+        if (!disposed) setError(toErrorDto(reason));
+      },
+    );
     client.getPreferences().then(
       (read) => {
         preferencesRef.current = read;
@@ -138,6 +151,7 @@ export function SettingsProvider({ client, children }: { client: CortexClient; c
         const payload = event.payload as Record<string, unknown>;
         if (APPROVAL_EVENTS.has(event.event_type)) void readApprovals();
         if (event.event_type === "settings.changed") void readSettings();
+        if (event.event_type === "yolo.changed") setYoloState(payload.enabled === true);
         if (event.event_type === "approval.requested") {
           notify({
             kind: "approval_required",
@@ -201,6 +215,18 @@ export function SettingsProvider({ client, children }: { client: CortexClient; c
     [client, readApprovals],
   );
 
+  const setYolo = useCallback(
+    async (enabled: boolean) => {
+      try {
+        setYoloState(await client.setYolo(enabled));
+      } finally {
+        // Turning it on allows what waited.
+        void readApprovals();
+      }
+    },
+    [client, readApprovals],
+  );
+
   const dismiss = useCallback((id: number) => {
     setNotices((held) => held.filter((notice) => notice.id !== id));
   }, []);
@@ -218,9 +244,24 @@ export function SettingsProvider({ client, children }: { client: CortexClient; c
       saveSettings,
       savePreferences,
       decide,
+      yolo,
+      setYolo,
       openLogsFolder,
     }),
-    [settings, preferences, approvals, error, notices, dismiss, saveSettings, savePreferences, decide, openLogsFolder],
+    [
+      settings,
+      preferences,
+      approvals,
+      error,
+      notices,
+      dismiss,
+      saveSettings,
+      savePreferences,
+      decide,
+      yolo,
+      setYolo,
+      openLogsFolder,
+    ],
   );
   return <SettingsContext.Provider value={api}>{children}</SettingsContext.Provider>;
 }

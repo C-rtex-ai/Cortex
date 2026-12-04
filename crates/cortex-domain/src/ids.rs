@@ -110,6 +110,11 @@ opaque_id!(
     /// Identifier of one revision of a plan proposal (S14, ADR 0031).
     ProposalId
 );
+opaque_id!(
+    /// Identifier of one delegation of a Task from an Agent to another
+    /// (WIT-22, ADR 0037).
+    DelegationId
+);
 
 const RUNTIME_ID_RULE: &str =
     "must have 1 to 32 characters from a-z, 0-9, '_' and '-', starting with a letter or digit";

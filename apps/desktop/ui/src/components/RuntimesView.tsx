@@ -6,8 +6,12 @@ import type {
   RuntimeSetupItemDto,
   RuntimeSetupStatus,
 } from "../api/types";
+import { isPlainText } from "../plainError";
 import { useRuntimeSetup } from "../state/RuntimeSetupProvider";
 import { Button } from "./Button";
+import { CollaborationSection } from "./CollaborationSection";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { Details, Fact } from "./Details";
 import { ErrorNotice } from "./ErrorNotice";
 import styles from "./RuntimesView.module.css";
 
@@ -67,7 +71,7 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 /** A value to copy, in mono; when no copy works, the text is selected so Ctrl+C takes it. */
-function CopyValue({ value, what }: { value: string; what: string }) {
+export function CopyValue({ value, what }: { value: string; what: string }) {
   const [result, setResult] = useState<"copied" | "failed" | null>(null);
   const text = useRef<HTMLElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -116,8 +120,19 @@ function showsInstall(item: RuntimeSetupItemDto): boolean {
   return item.can_install || item.status === "not_installed" || item.task?.state === "failed";
 }
 
+/** Said when an install failed and the installer left no sentence fit to read. */
+const INSTALL_FAILED_NEXT = "The install did not finish. Try again, or run the command below yourself.";
+
 function TaskDetail({ task, name }: { task: RuntimeInstallTaskDto; name: string }) {
   const shown = TASK[task.state];
+  // The installer's own last line is for a report: it shows only behind "Show details", never by default.
+  const message = isPlainText(task.message) ? task.message : null;
+  const remediation = isPlainText(task.remediation) ? task.remediation : null;
+  const failed = task.state === "failed";
+  const technical = [
+    task.message && !message ? ["Installer output", task.message] : null,
+    task.remediation && !remediation ? ["Suggested", task.remediation] : null,
+  ].filter((entry): entry is string[] => entry !== null);
   return (
     <>
       <dt>{task.ended_at === null ? "Progress" : "Result"}</dt>
@@ -127,8 +142,21 @@ function TaskDetail({ task, name }: { task: RuntimeInstallTaskDto; name: string 
             <Dot className={shown.dot} />
             <span className={styles.stateText}>{shown.label}</span>
           </span>
-          {task.message ? <span className={styles.taskMessage}>{task.message}</span> : null}
-          {task.remediation ? <span className={styles.taskRemediation}>{task.remediation}</span> : null}
+          {message ? <span className={styles.taskMessage}>{message}</span> : null}
+          {remediation ? (
+            <span className={styles.taskRemediation}>{remediation}</span>
+          ) : failed ? (
+            <span className={styles.taskRemediation}>{INSTALL_FAILED_NEXT}</span>
+          ) : null}
+          {technical.length > 0 ? (
+            <Details>
+              {technical.map(([label, text]) => (
+                <Fact key={label} label={label}>
+                  {text}
+                </Fact>
+              ))}
+            </Details>
+          ) : null}
         </span>
       </dd>
     </>
@@ -244,6 +272,8 @@ export function RuntimesView({ firstRun, onFirstRunDone }: RuntimesViewProps) {
     finish,
   } = useRuntimeSetup();
   const [deselected, setDeselected] = useState<ReadonlySet<string>>(() => new Set());
+  // Nothing is installed until the person has seen what will run and said yes.
+  const [confirming, setConfirming] = useState(false);
   const finished = useRef(false);
 
   // Opening the screen shows what the Core knows now.
@@ -350,7 +380,7 @@ export function RuntimesView({ firstRun, onFirstRunDone }: RuntimesViewProps) {
           <Button
             variant={firstRun && jobEnded ? "secondary" : "primary"}
             disabled={busy || setup === null || selectedIds.length === 0}
-            onClick={() => void startInstall()}
+            onClick={() => setConfirming(true)}
           >
             Install selected
           </Button>
@@ -369,6 +399,48 @@ export function RuntimesView({ firstRun, onFirstRunDone }: RuntimesViewProps) {
           gives no account, subscription or credits: each CLI signs in with its own login.
         </p>
       </section>
+
+      {firstRun ? (
+        <CollaborationSection
+          whenNoProject={
+            <p className={styles.firstRunNote}>
+              The collaboration skill lets the agents of a project message each other and hand work over. It is on
+              for every project: once you have one, it is set up, and you can see it here or in Settings › Skills.
+            </p>
+          }
+        />
+      ) : null}
+
+      {confirming ? (
+        <ConfirmDialog
+          title={selectedIds.length === 1 ? "Install 1 agent CLI?" : `Install ${selectedIds.length} agent CLIs?`}
+          confirmLabel="Install"
+          busyLabel="Starting…"
+          onConfirm={startInstall}
+          onClose={() => setConfirming(false)}
+        >
+          <p>Cortex will run these official installers on this computer:</p>
+          <ul aria-label="What will run">
+            {items
+              .filter((item) => selectedIds.includes(item.runtime_id))
+              .map((item) => (
+                <li key={item.runtime_id}>
+                  {item.display_name}
+                  {item.install ? (
+                    <>
+                      {" "}
+                      — {item.install.source}: <code>{item.install.manual_command}</code>
+                    </>
+                  ) : null}
+                </li>
+              ))}
+          </ul>
+          <p>
+            They run for your Windows user, without administrator rights, and accept each tool&apos;s license terms.
+            A CLI already installed is kept as it is.
+          </p>
+        </ConfirmDialog>
+      ) : null}
     </div>
   );
 }

@@ -140,8 +140,14 @@ impl CortexApi {
                         changed_at: self.clock.now(),
                         ..current.clone()
                     },
-                    // A skill nobody enabled is already disabled.
-                    (None, Some(_)) => return Ok(()),
+                    // Skills are on by default (WIT-61), so turning one off is recorded.
+                    (None, Some(definition)) => SkillApproval {
+                        skill_id: skill_id.clone(),
+                        enabled: false,
+                        version: definition.version().to_owned(),
+                        fingerprint: definition.fingerprint().to_owned(),
+                        changed_at: self.clock.now(),
+                    },
                     (None, None) => return Err(skill_not_found(skill_id, correlation_id)),
                 },
             };
@@ -420,6 +426,8 @@ mod tests {
         let fixture = fixture();
         found(&fixture, vec![global("review", "r"), global("style", "s")]);
         let agent = fixture.agent_on(SKILLS_RUNTIME);
+        // Skills are on by default (WIT-61): the person turns `style` off.
+        disable(&fixture, "global/style").unwrap();
         enable(&fixture, "global/review").unwrap();
 
         fixture.api.start_agent(agent.agent_id()).unwrap();
@@ -478,7 +486,8 @@ mod tests {
         let fixture = fixture();
         found(&fixture, vec![global("review", "r")]);
 
-        for enabled in [false, true, true, false, false] {
+        // The skill starts on (WIT-61): repeating a decision publishes nothing.
+        for enabled in [false, false, true, true] {
             decide(&fixture, "global/review", enabled).unwrap();
         }
 
@@ -490,11 +499,11 @@ mod tests {
             .map(|event| event.payload)
             .collect();
         assert_eq!(changes.len(), 2);
-        assert_eq!(changes[0]["enabled"], true);
+        assert_eq!(changes[0]["enabled"], false);
         assert_eq!(changes[0]["name"], "review");
         assert_eq!(changes[0]["scope"], "global");
         assert_eq!(changes[0]["version"], "1.0.0");
-        assert_eq!(changes[1]["enabled"], false);
+        assert_eq!(changes[1]["enabled"], true);
     }
 
     #[test]
@@ -513,9 +522,10 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error.code(), "skill.changed_since_listed");
+        // Untouched: still on, as every skill nobody decided about (WIT-61).
         assert_eq!(
             fixture.api.list_skills(None).unwrap().skills[0].state,
-            SkillState::Disabled
+            SkillState::Enabled
         );
         assert!(
             fixture

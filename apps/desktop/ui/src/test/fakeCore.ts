@@ -1,9 +1,33 @@
 import type { CortexClient } from "../api/client";
 import { ORCHESTRATOR_ROLE_CAPABILITY } from "../api/types";
 import type {
+  AccountDto,
+  BrowserViewDto,
+  PonytailRuntimeDto,
+  PonytailViewDto,
+  AgentMessageDto,
+  AgentPairDto,
+  CodeGraphDto,
   AgentBehavioursDto,
+  GroupPostDto,
+  SpeechStatusDto,
+  VoiceClipDto,
+  FileMatchDto,
+  ReferenceDto,
+  ReferenceInput,
+  GroupReadDto,
   AgentRole,
   ApprovalDto,
+  BranchListDto,
+  CommitDto,
+  ConnectPromptDto,
+  FileDiffDto,
+  GitHubDto,
+  GitHubLinkDto,
+  GitHubPage,
+  ProjectGitHubDto,
+  RepositoryChangesDto,
+  RepositoryListDto,
   PreferencesDto,
   PreferencesUpdate,
   SettingsDto,
@@ -11,6 +35,8 @@ import type {
   AgentSkillsDto,
   AgentWorkDto,
   BehavioursDto,
+  CliHooksDto,
+  CollaborationDto,
   HooksDto,
   AgentState,
   ConnectedClientDto,
@@ -26,27 +52,38 @@ import type {
   CreateProjectRequest,
   EffectiveSkillDto,
   ErrorDto,
+  InstructionDto,
   InteractionMode,
   InvalidSkillDto,
   ObjectiveDto,
   ObjectiveStatus,
+  OnboardingChange,
+  OnboardingDto,
   OutputLineDto,
   OutputSliceDto,
   PendingAuthorizationDto,
   ProcessDto,
   ProjectDto,
+  ProjectInsightsDto,
+  ProviderId,
+  RepositoryDto,
   RuntimeDto,
   RuntimeInstallTaskDto,
   RuntimeSetupDto,
   RuntimeSetupItemDto,
   SkillConflictDto,
   SkillDto,
+  SnapshotDto,
   SkillsDto,
   TaskDto,
   VerificationDto,
   TerminalInfoDto,
   TerminalSliceDto,
   UpdateAgentRequest,
+  UsageDto,
+  CliAccountDto,
+  CliAccountSettingsDto,
+  CliAccountsDto,
   WorkspaceSwitchDto,
   WorkspacesDto,
 } from "../api/types";
@@ -56,6 +93,35 @@ let clock = 0;
 export function tick(): string {
   clock += 1;
   return new Date(Date.UTC(2026, 9, 4, 12, 0, 0) + clock * 1000).toISOString();
+}
+
+/** A signed-in account of a CLI, with nothing read of its quota yet. */
+export function fakeCliAccount(
+  accountId: string,
+  runtimeId: string,
+  label: string,
+  overrides: Partial<CliAccountDto> = {},
+): CliAccountDto {
+  return {
+    account_id: accountId,
+    runtime_id: runtimeId,
+    label,
+    default_login: false,
+    enabled: true,
+    auth_state: "signed_in",
+    email: null,
+    plan: null,
+    windows: [],
+    resets_at: null,
+    checked_at: null,
+    quota_error: null,
+    unavailable_reason: null,
+    selected: false,
+    next: false,
+    agent_ids: [],
+    pinned_agent_ids: [],
+    ...overrides,
+  };
 }
 
 export function errorDto(code: string, message: string, extra: Partial<ErrorDto> = {}): ErrorDto {
@@ -76,6 +142,62 @@ export function makeProject(overrides: Partial<ProjectDto> = {}): ProjectDto {
     name: "cortex",
     root_path: "C:\work\cortex",
     created_at: tick(),
+    ...overrides,
+  };
+}
+
+/** A Git repository on `main` with one commit and nothing to commit; the override changes what differs. */
+export function makeRepository(overrides: Partial<RepositoryDto> = {}): RepositoryDto {
+  return {
+    state: "found",
+    reason: null,
+    branch: "main",
+    detached: false,
+    head: "a1b2c3d",
+    top_level: null,
+    subfolder: false,
+    linked_worktree: false,
+    changes: { staged: 0, modified: 0, untracked: 0, conflicted: 0, partial: false, clean: true },
+    ...overrides,
+  };
+}
+
+let instructionCounter = 0;
+/** An instruction file at the top of the project that nobody has reviewed; the fingerprint grows with each one made. */
+export function makeInstruction(overrides: Partial<InstructionDto> = {}): InstructionDto {
+  instructionCounter += 1;
+  return {
+    path: "AGENTS.md",
+    format: "agents_md",
+    format_label: "AGENTS.md",
+    folder: "",
+    bytes: 1200,
+    fingerprint: `instruction-fp-${instructionCounter}`,
+    preview: "Run the tests before you finish.",
+    secret_like: false,
+    hidden_characters: false,
+    state: "pending",
+    problem: null,
+    problem_text: null,
+    ...overrides,
+  };
+}
+
+/** The look at a readable Git folder that holds nothing else (`FakeCore.inspectProject` counts the agents itself). */
+export function makeInsights(project: ProjectDto, overrides: Partial<ProjectInsightsDto> = {}): ProjectInsightsDto {
+  return {
+    project,
+    access: "readable",
+    access_reason: null,
+    repository: makeRepository(),
+    stack: [],
+    instructions: [],
+    skipped: [],
+    isolation_blocker: null,
+    runtimes: [{ runtime_id: "claude-code", name: "Claude Code", takes_instructions: true }],
+    agents: 0,
+    scanned_at: tick(),
+    limits: { scan_depth: 4, scan_folders: 200, instruction_files: 12, instruction_kib: 64, delivered_instructions: 4 },
     ...overrides,
   };
 }
@@ -297,7 +419,7 @@ export function makeSkill(overrides: Partial<SkillDto> = {}): SkillDto {
     origin: { kind: "global", project_id: null },
     runtimes: [],
     content_path: `C:/skills/skill-${skillCounter}/SKILL.md`,
-    state: "disabled",
+    state: "enabled",
     approved_version: null,
     ...overrides,
   };
@@ -395,12 +517,174 @@ interface FakeTerminalSession {
   ended: boolean;
 }
 
+/** The account as `accountStatus` answers before anyone signs in. */
+export function signedOutAccount(overrides: Partial<AccountDto> = {}): AccountDto {
+  return { state: "signed_out", remembered: true, expired: false, profile: null, ...overrides };
+}
+
+/** An account signed in with one method per provider given, in that order. */
+export function signedInAccount(providers: ProviderId[] = ["google"], overrides: Partial<AccountDto> = {}): AccountDto {
+  return {
+    state: "signed_in",
+    remembered: true,
+    expired: false,
+    profile: {
+      displayName: "Ada Tester",
+      email: "ada@example.test",
+      identities: providers.map((provider) => ({ id: `identity-${provider}`, provider, email: "ada@example.test" })),
+    },
+    ...overrides,
+  };
+}
+
+/** The GitHub connection as `githubStatus` answers before anyone connects. */
+export function notConnectedGitHub(overrides: Partial<GitHubDto> = {}): GitHubDto {
+  return {
+    state: "not_connected",
+    login: null,
+    remembered: true,
+    permissions: [{ name: "metadata", level: "read" }],
+    writes: false,
+    revoke_url: "https://github.com/settings/apps/authorizations",
+    ...overrides,
+  };
+}
+
+export function connectedGitHub(overrides: Partial<GitHubDto> = {}): GitHubDto {
+  return notConnectedGitHub({ state: "connected", login: "ada-gh", ...overrides });
+}
+
+/** A clean working tree on `main`, as `repositoryChanges` answers by default. */
+export function makeChanges(overrides: Partial<RepositoryChangesDto> = {}): RepositoryChangesDto {
+  return {
+    branch: "main",
+    detached: false,
+    upstream: null,
+    ahead: null,
+    behind: null,
+    head: "a1b2c3d",
+    files: [],
+    truncated: false,
+    clean: true,
+    ...overrides,
+  };
+}
+
+/** The look at a project with no link: Git's side only. */
+export function makeProjectGitHub(overrides: Partial<ProjectGitHubDto> = {}): ProjectGitHubDto {
+  return {
+    link: null,
+    local_branch: "main",
+    local_head: "a1b2c3d",
+    local_error: null,
+    remote: { state: "not_linked", head: null, error: null },
+    ...overrides,
+  };
+}
+
 /**
  * In-memory stand-in for the Core behind `CortexClient`. Tests script it by
  * assigning methods and by calling `transition`/`emit`, which is how the real
  * Core reports state: an event, then a `get_agent` answered with the snapshot.
  */
+/** One runtime's Ponytail as a fake page shows it (WIT-59). */
+export function ponytailRuntime(runtime_id: string, display_name: string, overrides: Partial<PonytailRuntimeDto> = {}): PonytailRuntimeDto {
+  return {
+    runtime_id,
+    display_name,
+    mechanism: "plugin",
+    installed: false,
+    enabled: false,
+    version: null,
+    hooks: "none",
+    problem: null,
+    scopes: [],
+    manual_install: `${runtime_id} plugin add ponytail`,
+    can_install: true,
+    present: true,
+    outdated: false,
+    task: null,
+    ...overrides,
+  };
+}
+
+/** Claude Code working, Codex waiting for its hooks to be trusted, OpenCode without Ponytail, one ledger task. */
+export function samplePonytail(): PonytailViewDto {
+  const totals = {
+    tasks: 1,
+    cost_usd: 1.79,
+    turns: 8,
+    agent_minutes: 15.7,
+    tokens_total: 4886029,
+    tokens_output: 48927,
+    last_started: "2026-11-27 16:26",
+  };
+  return {
+    state: "incomplete",
+    version: "5.3.3",
+    runtimes: [
+      ponytailRuntime("claude-code", "Claude Code", {
+        installed: true,
+        enabled: true,
+        version: "5.3.3",
+        hooks: "active",
+        scopes: ["user"],
+        can_install: false,
+      }),
+      ponytailRuntime("codex", "Codex", { installed: true, enabled: true, version: "5.3.3", hooks: "untrusted", can_install: false }),
+      ponytailRuntime("opencode", "OpenCode"),
+    ],
+    active_mode: "full",
+    default_mode: "full",
+    ledger: {
+      dir: "C:\\Users\\me\\.config\\ponytail\\band",
+      found: true,
+      totals,
+      projects: [{ project: "C:\\work\\app", totals }],
+      recent: [
+        {
+          key: "t1",
+          started: "2026-11-27 16:26",
+          project: "C:\\work\\app",
+          name: "Fix the login retry",
+          cost_usd: 1.79,
+          turns: 8,
+          agent_minutes: 15.7,
+          tokens_total: 4886029,
+          tokens_output: 48927,
+          tests: "passed",
+          level: "full",
+          model: "claude-opus-5-5",
+        },
+      ],
+      problems: [],
+    },
+    installing: false,
+  };
+}
+
+/** Obscura not installed, no session. */
+export function sampleBrowser(): BrowserViewDto {
+  return {
+    install: {
+      installed: false,
+      version: "0.2.8",
+      sha256: "467bce9ce8b3c8dbc5759b0da3aa22737b6d2ceba50c819bb602093768a54417",
+      dir: "C:\\Users\\me\\AppData\\Local\\Cortex\\tools\\obscura\\0.2.8",
+      executable: null,
+    },
+    task: null,
+    sessions: [],
+    max_sessions: 4,
+    idle_minutes: 10,
+    installing: false,
+  };
+}
+
 export class FakeCore implements CortexClient {
+  /** Ponytail and the Obscura browser as the pages read them (WIT-59); tests change them directly. */
+  ponytail: PonytailViewDto = samplePonytail();
+  obscura: BrowserViewDto = sampleBrowser();
   status: CoreStatusDto = {
     version: "0.1.0",
     phase: "READY",
@@ -450,15 +734,35 @@ export class FakeCore implements CortexClient {
   skillConflicts: SkillConflictDto[] = [];
   /** The effective set of each Agent, by Agent id; an Agent without one gets an empty set from a runtime that takes skills. */
   effectiveSkills = new Map<string, AgentSkillsDto>();
+  /** What the Core says about the collaboration of a project, by project id; a project without one is off. */
+  collaboration = new Map<string, Partial<CollaborationDto>>();
+  /** Why turning the collaboration on is refused, when it is (`collaboration.mcp_off`, `collaboration.cli_missing`). */
+  collaborationProblem: { code: string; message: string } | null = null;
   /** What the Core read from `hooks.json` at boot, with its latest runs (newest first). */
   hooks: HooksDto = { hooks: [], invalid: [], runs: [] };
   /** What the Core read from `behaviors.json`; `effectiveBehaviours` holds what it decides for each Agent, by id. */
   behaviours: Omit<BehavioursDto, "effective"> = { behaviors: [], invalid: [], ignored_permissions: [], conflicts: [] };
   effectiveBehaviours = new Map<string, AgentBehavioursDto>();
+  /** What `usageSnapshot` and `refreshUsage` answer; no CLI unless a test says so. */
+  usage: UsageDto = { runtimes: [] };
+  /** The accounts of the CLIs; no runtime supports them unless a test says so. */
+  cliAccounts: CliAccountsDto = {
+    settings: { auto_switch: true, threshold_pct: 90, hysteresis_pct: 10, cooldown_seconds: 300, strategy: "best" },
+    runtimes: [],
+    accounts: [],
+  };
+  /** While set, the usage commands reject with it, like a Core that has none. */
+  usageProblem: { code: string; message: string } | null = null;
   /** What `runtimeSetup` answers; no CLI and no first run unless a test says so. Tests move it with `updateSetupItem`/`endInstall`. */
   setup: RuntimeSetupDto = { first_run: false, installing: false, runtimes: [] };
   /** What `listWorkspaces` answers; `switchWorkspace` keeps it current. */
   workspaces: WorkspacesDto = { recent: [], remembered: true };
+  /** What `pickWorkspaceFolder` answers: the folder the user picks in the native dialog, `null` when they cancel. */
+  pickedFolder: string | null = null;
+  /** What `pickProjectFolder` answers: the folder the user picks in the native dialog, `null` when they cancel. */
+  pickedProjectFolder: string | null = null;
+  /** What the Core finds in the folder of each project, by project id; a project without one has a readable folder holding nothing. */
+  insights = new Map<string, ProjectInsightsDto>();
   /** The Projects and Agents of the workspaces switched away from, by path, as each one keeps them. */
   private otherWorkspaces = new Map<string, { projects: ProjectDto[]; agents: AgentDto[] }>();
   output = new Map<string, OutputLineDto[]>();
@@ -558,6 +862,11 @@ export class FakeCore implements CortexClient {
     return this.status;
   }
 
+  async pickWorkspaceFolder() {
+    this.record("pickWorkspaceFolder");
+    return this.pickedFolder;
+  }
+
   async listWorkspaces() {
     this.record("listWorkspaces");
     return { ...this.workspaces, recent: this.workspaces.recent.map((workspace) => ({ ...workspace })) };
@@ -607,6 +916,159 @@ export class FakeCore implements CortexClient {
     });
     this.projects.push(project);
     return { ...project };
+  }
+
+  async pickProjectFolder() {
+    this.record("pickProjectFolder");
+    return this.pickedProjectFolder;
+  }
+
+  private projectOf(projectId: string): ProjectDto {
+    const project = this.projects.find((candidate) => candidate.project_id === projectId);
+    if (!project) throw errorDto("project.not_found", `No project ${projectId}`);
+    return project;
+  }
+
+  /** The look the Core holds for a project, made on the first need so that a decision about a file sticks. */
+  private insightsOf(projectId: string): ProjectInsightsDto {
+    const project = this.projectOf(projectId);
+    let held = this.insights.get(projectId);
+    if (!held) {
+      held = makeInsights(project);
+      this.insights.set(projectId, held);
+    }
+    return held;
+  }
+
+  /** The messages agents wrote to each other (WIT-58), in sequence order. */
+  agentMessages: AgentMessageDto[] = [];
+
+  async listAgentConversations(): Promise<AgentPairDto[]> {
+    this.record("listAgentConversations");
+    const pairs = new Map<string, AgentPairDto>();
+    for (const message of this.agentMessages) {
+      const ids = [message.from_agent_id, message.to_agent_id].sort() as [string, string];
+      const key = ids.join("|");
+      const held = pairs.get(key) ?? { agent_ids: ids, messages: 0, last_at: message.sent_at };
+      held.messages += 1;
+      if (message.sent_at > held.last_at) held.last_at = message.sent_at;
+      pairs.set(key, held);
+    }
+    return structuredClone([...pairs.values()].sort((a, b) => b.last_at.localeCompare(a.last_at)));
+  }
+
+  async readAgentConversation(agentId: string, otherAgentId: string): Promise<AgentMessageDto[]> {
+    this.record("readAgentConversation", agentId, otherAgentId);
+    const pair = [agentId, otherAgentId];
+    return structuredClone(
+      this.agentMessages.filter(
+        (message) =>
+          pair.includes(message.from_agent_id) && pair.includes(message.to_agent_id) && message.from_agent_id !== message.to_agent_id,
+      ),
+    );
+  }
+
+  /** One agent writes to another, as the bus does: stored, then `message.sent`. */
+  sendAgentMessage(message: Partial<AgentMessageDto> & Pick<AgentMessageDto, "from_agent_id" | "to_agent_id" | "body">) {
+    const sequence = this.agentMessages.length + 1;
+    this.agentMessages = [
+      ...this.agentMessages,
+      {
+        message_id: `message-${sequence}`,
+        sequence,
+        kind: "status",
+        topic: "chat",
+        task_id: null,
+        state: "PENDING",
+        sent_at: tick(),
+        ...message,
+      },
+    ];
+    this.emit("message.sent", {
+      sender: { kind: "agent", agent_id: message.from_agent_id },
+      reader_agent_id: message.to_agent_id,
+    });
+  }
+
+  /** The code graph of each project (WIT-58); a project absent here has none yet. */
+  codeGraphs: CodeGraphDto[] = [];
+
+  async listCodeGraphs(): Promise<CodeGraphDto[]> {
+    this.record("listCodeGraphs");
+    return structuredClone(
+      this.projects.map(
+        (project) =>
+          this.codeGraphs.find((graph) => graph.project_id === project.project_id) ?? {
+            project_id: project.project_id,
+            state: "missing" as const,
+            reason: null,
+            updated_at: null,
+            started_at: null,
+            duration_ms: null,
+            nodes: null,
+            edges: null,
+            corpus_tokens: null,
+            query_tokens: null,
+            error_code: null,
+            error: null,
+          },
+      ),
+    );
+  }
+
+  /** Like the Core: the update waits its turn, announced by `graph.status_changed`. */
+  async refreshCodeGraph(projectId: string): Promise<CodeGraphDto> {
+    this.record("refreshCodeGraph", projectId);
+    const held = (await this.listCodeGraphs()).find((graph) => graph.project_id === projectId);
+    if (!held) throw errorDto("project.not_found", `No project ${projectId}`);
+    const queued: CodeGraphDto = { ...held, state: "queued", reason: "requested" };
+    this.codeGraphs = [...this.codeGraphs.filter((graph) => graph.project_id !== projectId), queued];
+    this.emit("graph.status_changed", { project_id: projectId, state: "queued" });
+    return structuredClone(queued);
+  }
+
+  /** Like the Core: every call reads the folder again, and the Agents are those the project has now. */
+  async inspectProject(projectId: string): Promise<ProjectInsightsDto> {
+    this.record("inspectProject", projectId);
+    return structuredClone({
+      ...this.insightsOf(projectId),
+      project: this.projectOf(projectId),
+      agents: this.agents.filter((agent) => agent.project_id === projectId).length,
+      scanned_at: tick(),
+    });
+  }
+
+  /**
+   * Like the Core: a file the folder does not hold or that is `unavailable` is refused, and so is including with a
+   * fingerprint other than the one listed now; a decision then moves the state (including settles a `changed` file).
+   */
+  async setProjectInstruction(projectId: string, path: string, include: boolean, fingerprint: string) {
+    this.record("setProjectInstruction", projectId, path, include, fingerprint);
+    const file = this.insightsOf(projectId).instructions.find((candidate) => candidate.path === path);
+    if (!file) throw errorDto("instruction.not_found", `The project has no instruction file at "${path}"`);
+    if (file.state === "unavailable") {
+      throw errorDto("instruction.unavailable", `"${path}" cannot be given to an Agent. ${file.problem_text ?? ""}`);
+    }
+    if (include && fingerprint !== file.fingerprint) {
+      throw errorDto("instruction.changed_since_listed", `"${path}" changed since it was shown to you`, {
+        remediation: "Look at the project again, read the new content, and include it then.",
+      });
+    }
+    file.state = include ? "included" : "excluded";
+  }
+
+  /** Like the Core: refused while an Agent belongs to the project; the folder is never touched. */
+  async removeProject(projectId: string) {
+    this.record("removeProject", projectId);
+    const project = this.projectOf(projectId);
+    const agents = this.agents.filter((agent) => agent.project_id === projectId).length;
+    if (agents > 0) {
+      throw errorDto("project.in_use", `Project "${project.name}" still has ${agents} agent${agents === 1 ? "" : "s"}`, {
+        remediation: "Remove the project's agents first, then remove the project.",
+      });
+    }
+    this.projects.splice(this.projects.indexOf(project), 1);
+    this.insights.delete(projectId);
   }
 
   async listAgents() {
@@ -738,7 +1200,7 @@ export class FakeCore implements CortexClient {
   }
 
   /** The model names each runtime's list offers: what the Core returns, keyed by runtime id. */
-  modelLists: Record<string, string[]> = { "claude-code": ["sonnet", "opus", "haiku"] };
+  modelLists: Record<string, string[]> = { "claude-code": ["sonnet", "opus", "haiku", "fable"] };
 
   /** Like the Core: none for a runtime with no list, and the names of the list otherwise. */
   async listRuntimeModels(runtimeId: string) {
@@ -808,6 +1270,11 @@ export class FakeCore implements CortexClient {
   /** Like the Core: the Tasks come back `CREATED` and the Core announces each one. */
   async createObjective(request: CreateObjectiveRequest) {
     this.record("createObjective", request);
+    // Like the Core: a model no runtime can switch to is refused before anything is stored.
+    const offered = request.tasks.find((task) => task.model != null && !this.settings.models.includes(task.model));
+    if (offered) {
+      throw errorDto("validation.invalid_objective", `task "${offered.key}" model "${offered.model}" is not one a runtime can switch to`);
+    }
     const objective_id = `objective-new-${this.nextObjective++}`;
     const tasks = request.tasks.map((task) =>
       makeTask({
@@ -816,6 +1283,7 @@ export class FakeCore implements CortexClient {
         description: task.description,
         status: "CREATED",
         assigned_agent_id: task.assigned_agent_id ?? null,
+        model: task.model ?? null,
       }),
     );
     const objective: ObjectiveDto = {
@@ -1160,6 +1628,71 @@ export class FakeCore implements CortexClient {
     });
   }
 
+  /** Like the Core: the file changes and applies at once. */
+  async setBehaviourEnabled(name: string, enabled: boolean): Promise<BehavioursDto> {
+    this.record("setBehaviourEnabled", name, enabled);
+    const held = this.behaviours.behaviors.find((behaviour) => behaviour.name === name);
+    if (!held) throw errorDto("behavior.not_found", `There is no behavior named ${name}.`);
+    held.enabled = enabled;
+    return this.listBehaviours(null);
+  }
+
+  /** Like the Core, without its validation: the settings shown are the entry's fields as they came. */
+  async saveBehaviour(entry: Record<string, unknown>): Promise<BehavioursDto> {
+    this.record("saveBehaviour", entry);
+    const name = String(entry.name ?? "");
+    if (name === "") throw errorDto("behavior.invalid", "A behavior needs a name.");
+    const scope = entry.scope;
+    const settings = Object.entries(entry)
+      .filter(([key]) => !["name", "scope", "enabled"].includes(key))
+      .flatMap(([group, value]) =>
+        Object.entries(value as Record<string, unknown>).map(([field, setting]) => ({ field: `${group}.${field}`, value: String(setting) })),
+      );
+    const behaviour = {
+      name,
+      scope:
+        typeof scope === "object" && scope !== null
+          ? { kind: Object.keys(scope)[0] as "project" | "agent", target: String(Object.values(scope)[0]) }
+          : { kind: "global" as const, target: null },
+      enabled: entry.enabled !== false,
+      settings,
+    };
+    this.behaviours.behaviors = [...this.behaviours.behaviors.filter((held) => held.name !== name), behaviour];
+    return this.listBehaviours(null);
+  }
+
+  /** The hooks of the agent CLIs (WIT-61): what the files hold and what Cortex keeps turned off. */
+  cliHooks: CliHooksDto = { hooks: [], problems: [] };
+
+  async listCliHooks(): Promise<CliHooksDto> {
+    this.record("listCliHooks");
+    return structuredClone(this.cliHooks);
+  }
+
+  async setCliHookEnabled(id: string, enabled: boolean): Promise<CliHooksDto> {
+    this.record("setCliHookEnabled", id, enabled);
+    const hook = this.cliHooks.hooks.find((candidate) => candidate.id === id);
+    if (!hook) throw errorDto("cli_hook.not_found", `No hook ${id}`);
+    hook.enabled = enabled;
+    return structuredClone(this.cliHooks);
+  }
+
+  async removeCliHook(id: string): Promise<CliHooksDto> {
+    this.record("removeCliHook", id);
+    if (!this.cliHooks.hooks.some((hook) => hook.id === id)) throw errorDto("cli_hook.not_found", `No hook ${id}`);
+    this.cliHooks.hooks = this.cliHooks.hooks.filter((hook) => hook.id !== id);
+    return structuredClone(this.cliHooks);
+  }
+
+  async removeBehaviour(name: string): Promise<BehavioursDto> {
+    this.record("removeBehaviour", name);
+    if (!this.behaviours.behaviors.some((behaviour) => behaviour.name === name)) {
+      throw errorDto("behavior.not_found", `There is no behavior named ${name}.`);
+    }
+    this.behaviours.behaviors = this.behaviours.behaviors.filter((behaviour) => behaviour.name !== name);
+    return this.listBehaviours(null);
+  }
+
   /** Like the Core: an unknown Agent is refused, and `effective` is set exactly when an Agent is named. */
   async listSkills(agentId: string | null): Promise<SkillsDto> {
     this.record("listSkills", agentId);
@@ -1195,9 +1728,259 @@ export class FakeCore implements CortexClient {
     skill.approved_version = null;
   }
 
+  /** The collaboration of a project as the Core lists it: the Agents of the project, running ones needing a restart. */
+  private collaborationOf(projectId: string): CollaborationDto {
+    if (!this.projects.some((project) => project.project_id === projectId)) {
+      throw errorDto("project.not_found", `No project ${projectId}`);
+    }
+    const held = this.collaboration.get(projectId) ?? {};
+    const running = (state: AgentState) => state === "READY" || state === "BUSY";
+    return {
+      project_id: projectId,
+      // Always on: a project is on unless its setup failed (the problem says why).
+      enabled: this.collaborationProblem === null,
+      problem: this.collaborationProblem,
+      skill_name: "cortex-collaboration",
+      skill_version: "1.0.0",
+      participants: this.agents
+        .filter((agent) => agent.project_id === projectId)
+        .map((agent) => ({
+          agent_id: agent.agent_id,
+          display_name: agent.display_name,
+          runtime_id: agent.runtime_id,
+          state: agent.state,
+          standing: running(agent.state) ? ("needs_restart" as const) : ("not_running" as const),
+          can_message: false,
+          can_delegate: running(agent.state),
+        })),
+      delegations: [],
+      messages: [],
+      ...held,
+    };
+  }
+
+  /** The main group's history, oldest first (WIT-47). */
+  groupPosts: GroupPostDto[] = [];
+
+  async readGroup(after?: number): Promise<GroupReadDto> {
+    this.record("readGroup", after);
+    const posts = after === undefined ? this.groupPosts.slice(-50) : this.groupPosts.filter((post) => post.sequence > after);
+    return structuredClone({ posts: posts.slice(0, 50), more: posts.length > 50 });
+  }
+
+  async postToGroup(text: string, references?: ReferenceInput[], voice?: VoiceClipDto): Promise<GroupPostDto> {
+    this.record("postToGroup", text, ...(references?.length || voice ? [references ?? []] : []), ...(voice ? [voice] : []));
+    if (text.trim() === "") throw errorDto("group.empty", "The post is blank");
+    const shown = (references ?? []).map((reference): ReferenceDto => {
+      if (reference.kind === "file") {
+        const file = this.projectFiles.find(
+          (candidate) => candidate.project_id === reference.project_id && candidate.path === reference.path,
+        );
+        if (!file) throw errorDto("reference.file_not_found", `\`${reference.path}\` is not a file of the project`);
+        return { ...reference, label: file.path, detail: file.project_name, missing: false };
+      }
+      const task = this.objectives.flatMap((objective) => objective.tasks).find((t) => t.task_id === reference.task_id);
+      if (!task) throw errorDto("task.not_found", "No such task");
+      return { ...reference, label: task.title, detail: task.status, missing: false };
+    });
+    return this.addGroupPost({
+      author_kind: "user",
+      author_agent_id: null,
+      author_name: "User",
+      text,
+      references: shown,
+      ...(voice ? { voice } : {}),
+    });
+  }
+
+  /** How dictation works (WIT-48); tests set it. */
+  speech: SpeechStatusDto = { engine: "whisper", installing: false, install_done: 0, install_total: 0, install_error: null };
+  /** What a transcription or a Windows dictation returns; an `ErrorDto` rejects. */
+  heard: string | ReturnType<typeof errorDto> = "";
+  /** What `startDictation` rejects with, if anything. */
+  dictationRefusal: ReturnType<typeof errorDto> | null = null;
+  /** The kept clips, by id. */
+  voiceClips = new Map<string, Uint8Array>();
+
+  async speechStatus(): Promise<SpeechStatusDto> {
+    this.record("speechStatus");
+    return structuredClone(this.speech);
+  }
+
+  async installWhisper() {
+    this.record("installWhisper");
+    this.speech = { ...this.speech, installing: true, install_error: null };
+  }
+
+  private hear(): string {
+    if (typeof this.heard !== "string") throw this.heard;
+    return this.heard;
+  }
+
+  async transcribeVoice(wav: Uint8Array, vocabulary: string[]): Promise<string> {
+    this.record("transcribeVoice", wav.byteLength, vocabulary);
+    return this.hear();
+  }
+
+  async startDictation() {
+    this.record("startDictation");
+    if (this.dictationRefusal) throw this.dictationRefusal;
+  }
+
+  async stopDictation(): Promise<string> {
+    this.record("stopDictation");
+    return this.hear();
+  }
+
+  async cancelDictation() {
+    this.record("cancelDictation");
+  }
+
+  async saveVoiceClip(audio: Uint8Array): Promise<string> {
+    this.record("saveVoiceClip", audio.byteLength);
+    const id = (this.voiceClips.size + 1).toString(16).padStart(32, "0");
+    this.voiceClips.set(id, audio);
+    return id;
+  }
+
+  async readVoiceClip(id: string): Promise<ArrayBuffer> {
+    this.record("readVoiceClip", id);
+    const clip = this.voiceClips.get(id);
+    if (!clip) throw errorDto("voice.clip_not_found", "This voice clip is no longer kept");
+    return clip.slice().buffer;
+  }
+
+  /** The files `searchProjectFiles` looks through. */
+  projectFiles: FileMatchDto[] = [];
+
+  async searchProjectFiles(query: string): Promise<FileMatchDto[]> {
+    this.record("searchProjectFiles", query);
+    const wanted = query.toLowerCase();
+    return structuredClone(this.projectFiles.filter((file) => file.path.toLowerCase().includes(wanted)).slice(0, 50));
+  }
+
+  /** A post as the Core stores it, mentions found like the Core does; tests use it to make an agent speak. */
+  addGroupPost(post: Pick<GroupPostDto, "author_kind" | "author_agent_id" | "author_name" | "text"> & Partial<GroupPostDto>) {
+    const lower = post.text.toLowerCase();
+    const stored: GroupPostDto = {
+      sequence: (this.groupPosts.at(-1)?.sequence ?? 0) + 1,
+      to_agent_id: null,
+      to_name: null,
+      mentions: this.agents
+        .filter((agent) =>
+          new RegExp(`@${agent.display_name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(lower),
+        )
+        .map((agent) => agent.agent_id),
+      references: [],
+      at: new Date(0).toISOString(),
+      ...post,
+    };
+    this.groupPosts.push(stored);
+    this.emit("group.posted", { sequence: stored.sequence });
+    return structuredClone(stored);
+  }
+
+  async getCollaboration(projectId: string): Promise<CollaborationDto> {
+    this.record("getCollaboration", projectId);
+    return structuredClone(this.collaborationOf(projectId));
+  }
+
+  /** Like the Core: collaboration is always on, so turning it off is refused; setting it up says why it cannot. */
+  async setCollaboration(projectId: string, enabled: boolean): Promise<CollaborationDto> {
+    this.record("setCollaboration", projectId, enabled);
+    if (!enabled) {
+      throw errorDto("collaboration.always_on", "Collaboration is always on for every project, so it cannot be turned off");
+    }
+    if (this.collaborationProblem) {
+      throw errorDto(this.collaborationProblem.code, this.collaborationProblem.message);
+    }
+    return structuredClone(this.collaborationOf(projectId));
+  }
+
   async runtimeSetup(): Promise<RuntimeSetupDto> {
     this.record("runtimeSetup");
     return structuredClone(this.setup);
+  }
+
+  async listCliAccounts() {
+    this.record("listCliAccounts");
+    return structuredClone(this.cliAccounts);
+  }
+
+  /** Like the Core: a name of its own, and the first one lists the default login beside it. */
+  async addCliAccount(runtimeId: string, label: string) {
+    this.record("addCliAccount", runtimeId, label);
+    const of = this.cliAccounts.accounts.filter((account) => account.runtime_id === runtimeId);
+    if (of.some((account) => account.label.toLowerCase() === label.toLowerCase())) {
+      throw errorDto("accounts.invalid_label", "An account needs a name of its own");
+    }
+    if (of.length === 0) {
+      this.cliAccounts.accounts.push(
+        fakeCliAccount(`default-${runtimeId}`, runtimeId, "Default login", { default_login: true }),
+      );
+    }
+    this.cliAccounts.accounts.push(
+      fakeCliAccount(`account-${label}`, runtimeId, label, { auth_state: "signed_out" }),
+    );
+    return structuredClone(this.cliAccounts);
+  }
+
+  async signInCliAccount(accountId: string) {
+    this.record("signInCliAccount", accountId);
+    return structuredClone(this.cliAccounts);
+  }
+
+  async removeCliAccount(accountId: string) {
+    this.record("removeCliAccount", accountId);
+    this.cliAccounts.accounts = this.cliAccounts.accounts.filter((account) => account.account_id !== accountId);
+    return structuredClone(this.cliAccounts);
+  }
+
+  async setCliAccountEnabled(accountId: string, enabled: boolean) {
+    this.record("setCliAccountEnabled", accountId, enabled);
+    for (const account of this.cliAccounts.accounts) if (account.account_id === accountId) account.enabled = enabled;
+    return structuredClone(this.cliAccounts);
+  }
+
+  async selectCliAccount(accountId: string) {
+    this.record("selectCliAccount", accountId);
+    const runtimeId = this.cliAccounts.accounts.find((account) => account.account_id === accountId)?.runtime_id;
+    for (const account of this.cliAccounts.accounts) {
+      if (account.runtime_id === runtimeId) account.selected = account.account_id === accountId;
+    }
+    return structuredClone(this.cliAccounts);
+  }
+
+  async pinCliAccount(agentId: string, accountId: string | null) {
+    this.record("pinCliAccount", agentId, accountId);
+    for (const account of this.cliAccounts.accounts) {
+      account.pinned_agent_ids = account.pinned_agent_ids.filter((id) => id !== agentId);
+      if (account.account_id === accountId) account.pinned_agent_ids.push(agentId);
+    }
+    return structuredClone(this.cliAccounts);
+  }
+
+  async refreshCliAccounts(accountId: string | null) {
+    this.record("refreshCliAccounts", accountId);
+    return structuredClone(this.cliAccounts);
+  }
+
+  async setCliAccountSettings(settings: CliAccountSettingsDto) {
+    this.record("setCliAccountSettings", settings);
+    this.cliAccounts.settings = { ...settings };
+    return structuredClone(this.cliAccounts);
+  }
+
+  async usageSnapshot(): Promise<UsageDto> {
+    this.record("usageSnapshot");
+    if (this.usageProblem) throw errorDto(this.usageProblem.code, this.usageProblem.message);
+    return structuredClone(this.usage);
+  }
+
+  async refreshUsage(): Promise<UsageDto> {
+    this.record("refreshUsage");
+    if (this.usageProblem) throw errorDto(this.usageProblem.code, this.usageProblem.message);
+    return structuredClone(this.usage);
   }
 
   /** Like the Core: refused while a job runs; otherwise every CLI is checked again (`checking` until a test ends it). */
@@ -1235,6 +2018,41 @@ export class FakeCore implements CortexClient {
     this.setup.first_run = false;
   }
 
+  async ponytailStatus(): Promise<PonytailViewDto> {
+    this.record("ponytailStatus");
+    return structuredClone(this.ponytail);
+  }
+
+  async installPonytail(runtimeIds: string[]) {
+    this.record("installPonytail", runtimeIds);
+    for (const runtime of this.ponytail.runtimes) {
+      if (!runtimeIds.includes(runtime.runtime_id)) continue;
+      runtime.installed = true;
+      runtime.enabled = true;
+      runtime.version = this.ponytail.version;
+      runtime.outdated = false;
+      runtime.can_install = false;
+      runtime.task = { state: "installed", message: null };
+    }
+  }
+
+  async browserView(): Promise<BrowserViewDto> {
+    this.record("browserView");
+    return structuredClone(this.obscura);
+  }
+
+  async installBrowser() {
+    this.record("installBrowser");
+    this.obscura.install.installed = true;
+    this.obscura.install.executable = `${this.obscura.install.dir}\\obscura.exe`;
+    this.obscura.task = { state: "installed", done_bytes: 72738380, total_bytes: 72738380, message: null };
+  }
+
+  async closeBrowserSession(sessionId: string) {
+    this.record("closeBrowserSession", sessionId);
+    this.obscura.sessions = this.obscura.sessions.filter((session) => session.session_id !== sessionId);
+  }
+
   /** Changes what the Core says about one CLI, as a check or the job would. */
   updateSetupItem(runtimeId: string, patch: Partial<RuntimeSetupItemDto>) {
     const item = this.setup.runtimes.find((candidate) => candidate.runtime_id === runtimeId);
@@ -1251,8 +2069,14 @@ export class FakeCore implements CortexClient {
     }
   }
 
-  async sendToAgent(agentId: string, input: string) {
-    this.record("sendToAgent", agentId, input);
+  async sendToAgent(agentId: string, input: string, references?: ReferenceInput[], voice?: VoiceClipDto) {
+    this.record(
+      "sendToAgent",
+      agentId,
+      input,
+      ...(references?.length || voice ? [references ?? []] : []),
+      ...(voice ? [voice] : []),
+    );
   }
 
   async agentOutput(agentId: string, after: number | null): Promise<OutputSliceDto> {
@@ -1348,12 +2172,14 @@ export class FakeCore implements CortexClient {
   settings: SettingsDto = {
     automatic_decisions: false,
     default_model: "sonnet",
-    models: ["sonnet", "opus", "haiku"],
+    models: ["sonnet", "opus", "haiku", "fable"],
     router: { name: null, state: "not_configured", detail: "No model router is configured in config.json." },
     problem: null,
   };
   /** The permission requests, oldest pending first; `askApproval` adds one and announces it. */
   approvals: ApprovalDto[] = [];
+  yolo = false;
+  snapshots: SnapshotDto[] = [];
   /** What the next launch question answers; the Core answers it once per launch. */
   feedbackDue = false;
   /** Set when a feedback entry was confirmed, which the Core keeps for good. */
@@ -1417,6 +2243,46 @@ export class FakeCore implements CortexClient {
     return this.approvals.map((approval) => ({ ...approval }));
   }
 
+  async listSnapshots() {
+    this.record("listSnapshots");
+    return structuredClone(this.snapshots);
+  }
+
+  /** Like the Core: nothing to restore is refused, and what was restored leaves a snapshot of the state it replaced. */
+  async restoreSnapshots() {
+    this.record("restoreSnapshots");
+    if (this.snapshots.length === 0) throw errorDto("snapshot.none", "There is no snapshot to restore yet");
+    const restored = this.snapshots.map((snapshot) => ({
+      project_id: snapshot.project_id,
+      project_name: snapshot.project_name,
+      taken_at: snapshot.taken_at,
+      restored: snapshot.files,
+      removed: 1,
+      failed: [],
+    }));
+    this.snapshots = this.snapshots.map((snapshot) => ({ ...snapshot, reason: "restore" as const, taken_at: tick() }));
+    return restored;
+  }
+
+  async getYolo() {
+    this.record("getYolo");
+    return this.yolo;
+  }
+
+  /** Like the Core: turning it on allows what waits. */
+  async setYolo(enabled: boolean) {
+    this.record("setYolo", enabled);
+    this.yolo = enabled;
+    if (enabled) {
+      for (const approval of this.approvals.filter((candidate) => candidate.state === "pending")) {
+        Object.assign(approval, { state: "allowed", decided_by: "yolo", decided_at: tick() });
+        this.emit("approval.decided", { approval_id: approval.approval_id, state: "allowed" });
+      }
+    }
+    this.emit("yolo.changed", { enabled });
+    return enabled;
+  }
+
   async decideApproval(approvalId: string, allow: boolean) {
     this.record("decideApproval", approvalId, allow);
     const approval = this.approvals.find((candidate) => candidate.approval_id === approvalId);
@@ -1460,8 +2326,316 @@ export class FakeCore implements CortexClient {
     return { ...this.preferences };
   }
 
+  /**
+   * The getting-started progress as the Core keeps it. It starts not remembered, so the app does not open on the guide
+   * unless a test says this is an install that keeps its progress (`remembered = true`).
+   */
+  onboarding: OnboardingDto = {
+    answers: {},
+    parts: { interview: "open", guide: "open", notifications: "open" },
+    started: false,
+    finished: false,
+    remembered: false,
+  };
+  /** Makes the reads (`read`) or the writes (`write`) of the progress refuse, for tests of those failures. */
+  onboardingFails: { read?: ErrorDto; write?: ErrorDto } = {};
+
+  async getOnboarding() {
+    this.record("getOnboarding");
+    if (this.onboardingFails.read) throw this.onboardingFails.read;
+    return structuredClone(this.onboarding);
+  }
+
+  /** The same rules as the Core's store: a skip never replaces an answer; a reset replaces even an unreadable record. */
+  async updateOnboarding(change: OnboardingChange) {
+    this.record("updateOnboarding", change);
+    if (change.kind === "reset") this.onboardingFails.read = undefined;
+    else if (this.onboardingFails.read) throw this.onboardingFails.read;
+    if (this.onboardingFails.write) throw this.onboardingFails.write;
+    const next = structuredClone(this.onboarding);
+    switch (change.kind) {
+      case "answer":
+        if (change.question !== "tools" && change.values.length !== 1) {
+          throw errorDto("onboarding.invalid_answer", "The question takes exactly one option");
+        }
+        next.answers[change.question] = { state: "answered", values: [...change.values] };
+        break;
+      case "skip_question":
+        if (next.answers[change.question]?.state !== "answered") next.answers[change.question] = { state: "skipped" };
+        break;
+      case "finish_part":
+        next.parts[change.part] = "done";
+        break;
+      case "skip_part":
+        next.parts[change.part] = "skipped";
+        break;
+      case "reopen_part":
+        next.parts[change.part] = "open";
+        break;
+      case "skip_all":
+        for (const part of Object.keys(next.parts) as (keyof OnboardingDto["parts"])[]) {
+          if (next.parts[part] === "open") next.parts[part] = "skipped";
+        }
+        break;
+      case "reset":
+        next.answers = {};
+        next.parts = { interview: "open", guide: "open", notifications: "open" };
+        break;
+    }
+    next.started = Object.keys(next.answers).length > 0 || Object.values(next.parts).some((state) => state !== "open");
+    next.finished = Object.values(next.parts).every((state) => state !== "open");
+    this.onboarding = next;
+    return structuredClone(next);
+  }
+
+  /** What `accountStatus` answers; signed out by default. Signing in, linking, unlinking and signing out move it. */
+  account: AccountDto = signedOutAccount();
+  /** The error an account call gives instead of succeeding, by method name (`signIn`, `unlinkIdentity`...). */
+  accountFailures = new Map<string, ErrorDto>();
+  /** While true, `signIn` and `linkIdentity` wait like an open browser, until `finishBrowser` or `cancelSignIn`. */
+  holdBrowser = false;
+  private browser: { resolve: () => void; reject: (reason: ErrorDto) => void } | null = null;
+
+  async accountStatus() {
+    this.record("accountStatus");
+    const failure = this.accountFailures.get("accountStatus");
+    if (failure) throw failure;
+    return structuredClone(this.account);
+  }
+
+  /** What `accountAvatar` answers while someone is signed in: a `data:` URI or null (no photo, or it failed). */
+  avatar: string | null = null;
+
+  async accountAvatar() {
+    this.record("accountAvatar");
+    return this.account.state === "signed_in" ? this.avatar : null;
+  }
+
+  /** The browser part of signing in or linking: it waits while `holdBrowser`, then fails as scripted or applies `done`. */
+  private async throughBrowser(method: string, done: () => void): Promise<AccountDto> {
+    if (this.holdBrowser) {
+      await new Promise<void>((resolve, reject) => {
+        this.browser = { resolve, reject };
+      });
+    }
+    const failure = this.accountFailures.get(method);
+    if (failure) throw failure;
+    done();
+    return structuredClone(this.account);
+  }
+
+  /** Whether a sign-in or a linking waits for the browser. */
+  get browserOpen(): boolean {
+    return this.browser !== null;
+  }
+
+  /** Ends the waiting browser as if the person finished in it. */
+  finishBrowser() {
+    const browser = this.browser;
+    this.browser = null;
+    browser?.resolve();
+  }
+
+  async signIn(provider: ProviderId) {
+    this.record("signIn", provider);
+    return this.throughBrowser("signIn", () => {
+      this.account = signedInAccount([provider]);
+    });
+  }
+
+  async cancelSignIn() {
+    this.record("cancelSignIn");
+    const browser = this.browser;
+    this.browser = null;
+    browser?.reject(errorDto("auth.cancelled", "The sign-in was cancelled."));
+  }
+
+  async linkIdentity(provider: ProviderId) {
+    this.record("linkIdentity", provider);
+    if (!this.account.profile) throw errorDto("auth.not_signed_in", "Not signed in.");
+    return this.throughBrowser("linkIdentity", () => {
+      this.account.profile?.identities.push({ id: `identity-${provider}`, provider, email: "ada@example.test" });
+    });
+  }
+
+  async unlinkIdentity(identityId: string) {
+    this.record("unlinkIdentity", identityId);
+    const failure = this.accountFailures.get("unlinkIdentity");
+    if (failure) throw failure;
+    const profile = this.account.profile;
+    if (!profile) throw errorDto("auth.not_signed_in", "Not signed in.");
+    if (!profile.identities.some((identity) => identity.id === identityId)) {
+      throw errorDto("auth.identity_not_found", "No such sign-in method.");
+    }
+    if (profile.identities.length === 1) throw errorDto("auth.last_method", "The only sign-in method stays.");
+    profile.identities = profile.identities.filter((identity) => identity.id !== identityId);
+    return structuredClone(this.account);
+  }
+
+  /** Clears the account like the Core: the local sign-in goes even when the scripted failure is returned. */
+  async signOut() {
+    this.record("signOut");
+    this.account = signedOutAccount({ remembered: this.account.remembered });
+    const failure = this.accountFailures.get("signOut");
+    if (failure) throw failure;
+    return structuredClone(this.account);
+  }
+
+  /** What `githubStatus` answers; not connected by default. Connecting and disconnecting move it. */
+  github: GitHubDto = notConnectedGitHub();
+  /** The error a GitHub or repository call gives instead of succeeding, by method name (`githubRepositories`, `repositoryDiff`...). */
+  githubFailures = new Map<string, ErrorDto>();
+  /** While true, `githubFinishConnect` waits like the person at GitHub, until `finishGithub` or `githubCancel`. */
+  holdGithub = false;
+  private githubWait: { resolve: () => void; reject: (reason: ErrorDto) => void } | null = null;
+  /** What `githubRepositories` lists. */
+  githubRepos: RepositoryListDto = { repositories: [], installations: 1, truncated: false };
+  /** What `githubBranches` lists, by `owner/name`; a repository without one has its default branch and `develop`. */
+  githubBranchLists = new Map<string, BranchListDto>();
+  /** What `projectGithub` answers, by project id; `setProjectGithubLink` and `clearProjectGithubLink` move it. */
+  projectGithubs = new Map<string, ProjectGitHubDto>();
+  /** What `repositoryChanges` answers, by project id; a project without one has a clean tree on `main`. */
+  changes = new Map<string, RepositoryChangesDto>();
+  /** What `repositoryHistory` answers, by project id. */
+  history = new Map<string, CommitDto[]>();
+  /** What `repositoryDiff` answers, by `projectId:path`; a path without one has one line changed. */
+  diffs = new Map<string, FileDiffDto>();
+
+  private githubFails(method: string) {
+    const failure = this.githubFailures.get(method);
+    if (failure) throw failure;
+  }
+
+  async githubStatus() {
+    this.record("githubStatus");
+    this.githubFails("githubStatus");
+    return structuredClone(this.github);
+  }
+
+  async githubBeginConnect(): Promise<ConnectPromptDto> {
+    this.record("githubBeginConnect");
+    this.githubFails("githubBeginConnect");
+    return { user_code: "WDJB-MJHT", verification_uri: "https://github.com/login/device", expires_at: Date.UTC(2026, 9, 4, 12, 15) };
+  }
+
+  async githubFinishConnect() {
+    this.record("githubFinishConnect");
+    if (this.holdGithub) {
+      await new Promise<void>((resolve, reject) => {
+        this.githubWait = { resolve, reject };
+      });
+    }
+    this.githubFails("githubFinishConnect");
+    this.github = connectedGitHub();
+    return structuredClone(this.github);
+  }
+
+  /** Whether a connection waits for the person at GitHub. */
+  get githubOpen(): boolean {
+    return this.githubWait !== null;
+  }
+
+  /** Ends the waiting connection as if the person finished at GitHub. */
+  finishGithub() {
+    const wait = this.githubWait;
+    this.githubWait = null;
+    wait?.resolve();
+  }
+
+  async githubCancel() {
+    this.record("githubCancel");
+    const wait = this.githubWait;
+    this.githubWait = null;
+    wait?.reject(errorDto("github.cancelled", "The GitHub connection was cancelled"));
+    return wait !== null;
+  }
+
+  async githubDisconnect() {
+    this.record("githubDisconnect");
+    this.githubFails("githubDisconnect");
+    this.github = notConnectedGitHub({ remembered: this.github.remembered });
+    return structuredClone(this.github);
+  }
+
+  async githubOpenPage(page: GitHubPage) {
+    this.record("githubOpenPage", page);
+    this.githubFails("githubOpenPage");
+  }
+
+  async githubRepositories() {
+    this.record("githubRepositories");
+    this.githubFails("githubRepositories");
+    return structuredClone(this.githubRepos);
+  }
+
+  async githubBranches(fullName: string) {
+    this.record("githubBranches", fullName);
+    this.githubFails("githubBranches");
+    const listed = this.githubBranchLists.get(fullName);
+    if (listed) return structuredClone(listed);
+    const fallback = this.githubRepos.repositories.find((repository) => repository.full_name === fullName)?.default_branch ?? "main";
+    return { branches: [fallback, "develop"].map((name) => ({ name, head: `${name}-tip-0123456789abcdef` })), truncated: false };
+  }
+
+  async projectGithub(projectId: string) {
+    this.record("projectGithub", projectId);
+    this.githubFails("projectGithub");
+    const set = this.projectGithubs.get(projectId);
+    if (set) return structuredClone(set);
+    return makeProjectGitHub({
+      remote: { state: this.github.state === "connected" ? "not_linked" : "not_connected", head: null, error: null },
+    });
+  }
+
+  async setProjectGithubLink(projectId: string, repositoryId: number, fullName: string, branch: string): Promise<GitHubLinkDto> {
+    this.record("setProjectGithubLink", projectId, repositoryId, fullName, branch);
+    this.githubFails("setProjectGithubLink");
+    const link = { repository_id: repositoryId, full_name: fullName, branch };
+    this.projectGithubs.set(
+      projectId,
+      makeProjectGitHub({ link, remote: { state: "same", head: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", error: null } }),
+    );
+    return link;
+  }
+
+  async clearProjectGithubLink(projectId: string) {
+    this.record("clearProjectGithubLink", projectId);
+    this.githubFails("clearProjectGithubLink");
+    this.projectGithubs.delete(projectId);
+  }
+
+  async repositoryChanges(projectId: string) {
+    this.record("repositoryChanges", projectId);
+    this.githubFails("repositoryChanges");
+    return structuredClone(this.changes.get(projectId) ?? makeChanges());
+  }
+
+  async repositoryHistory(projectId: string) {
+    this.record("repositoryHistory", projectId);
+    this.githubFails("repositoryHistory");
+    return structuredClone(this.history.get(projectId) ?? []);
+  }
+
+  async repositoryDiff(projectId: string, path: string): Promise<FileDiffDto> {
+    this.record("repositoryDiff", projectId, path);
+    this.githubFails("repositoryDiff");
+    return structuredClone(
+      this.diffs.get(`${projectId}:${path}`) ?? {
+        path,
+        lines: ["@@ -1 +1 @@", "-old line", "+new line"],
+        truncated: false,
+        binary: false,
+        secrets_masked: false,
+      },
+    );
+  }
+
   async openLogsFolder() {
     this.record("openLogsFolder");
+  }
+
+  async openDownloadUrl(url: string) {
+    this.record("openDownloadUrl", url);
   }
 
   async onEvent(handler: (event: CortexEventDto) => void) {

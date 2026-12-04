@@ -4,6 +4,7 @@ use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::ids::{CorrelationId, ProjectId};
 use cortex_domain::name::DisplayName;
 use cortex_domain::project::Project;
+use cortex_domain::project_context::RootAccess;
 
 use cortex_domain::permission::Action;
 
@@ -37,6 +38,32 @@ impl CortexApi {
                     correlation_id,
                 ));
             }
+            // A folder Cortex may not list is refused here, not later by every
+            // look at it (session 04).
+            match self.project_scanner.access(root_path, correlation_id) {
+                RootAccess::Readable => {}
+                RootAccess::Missing | RootAccess::NotAFolder => {
+                    return Err(invalid_root(
+                        root_path,
+                        "is not an existing directory",
+                        correlation_id,
+                    ));
+                }
+                RootAccess::Denied(reason) => {
+                    return Err(CortexError::new(
+                        "project.unreadable_root",
+                        ErrorCategory::User,
+                        format!(
+                            "Cortex cannot read the folder \"{}\": {reason}",
+                            root_path.display()
+                        ),
+                        correlation_id,
+                    )
+                    .with_remediation(
+                        "Choose a folder your account can open, or fix the folder's permissions.",
+                    ));
+                }
+            }
             let project = Project::new(
                 ProjectId::generate(self.ids.as_ref()),
                 name,
@@ -44,6 +71,11 @@ impl CortexApi {
                 self.clock.now(),
             );
             self.projects.insert(&project, correlation_id)?;
+            // Collaboration is always on, so a new project is set up at once.
+            self.keep_collaboration_or_log(
+                std::slice::from_ref(project.project_id()),
+                correlation_id,
+            );
             Ok(project)
         })
     }
@@ -52,9 +84,16 @@ impl CortexApi {
         self.list_projects_as(&CallContext::DESKTOP)
     }
 
+    /// An Agent sees its own project only (WIT-57, as SEC-001 does for the
+    /// other reads): another project's name and folder are not its business.
     pub fn list_projects_as(&self, context: &CallContext) -> Result<Vec<Project>, CortexError> {
         self.run_use_case_as(context, Action::ListProjects, |correlation_id| {
-            self.projects.list(correlation_id)
+            let scope = self.read_scope(context, correlation_id)?;
+            let mut projects = self.projects.list(correlation_id)?;
+            if let Some(project) = scope {
+                projects.retain(|candidate| candidate.project_id() == &project);
+            }
+            Ok(projects)
         })
     }
 }

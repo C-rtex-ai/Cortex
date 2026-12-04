@@ -8,6 +8,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use cortex_domain::accounts::{
+    AccountBook, AccountDriver, AccountProbe, AccountRepository, AuthState, QuotaFailure,
+    QuotaFailureKind,
+};
 use cortex_domain::agent::{Agent, InteractionMode};
 use cortex_domain::agent_manager::AgentManager;
 use cortex_domain::behavior::BehaviorCatalog;
@@ -30,19 +34,24 @@ use cortex_domain::secret::Secret;
 use cortex_domain::session::SessionRegistry;
 use cortex_domain::terminal::TerminalSize;
 use cortex_domain::testing::{
-    FakeClock, FakeCommands, FakeFilesystem, FakeProcessPort, FakeRouter, FakeRuntime,
-    FakeRuntimeRegistry, FakeSkillSource, FakeVerificationCommands, FakeWorkspaces, FixedJitter,
-    InMemoryAgentRepository, InMemoryConversationRepository, InMemoryMessageRepository,
-    InMemoryOAuthStore, InMemoryObjectiveRepository, InMemoryProjectRepository,
+    FakeClock, FakeCollaborationAssets, FakeCommands, FakeFilesystem, FakeLocalRepository,
+    FakeProcessPort, FakeProjectScanner, FakeRouter, FakeRuntime, FakeRuntimeRegistry,
+    FakeSkillSource, FakeSnapshots, FakeVerificationCommands, FakeWorkspaces, FixedJitter,
+    InMemoryAgentRepository, InMemoryCollaborationRepository, InMemoryConversationRepository,
+    InMemoryGitHubLinks, InMemoryMessageRepository, InMemoryOAuthStore,
+    InMemoryObjectiveRepository, InMemoryProjectContext, InMemoryProjectRepository,
     InMemoryProposalRepository, InMemorySettings, InMemorySetupRecord, InMemorySkillApprovals,
     RecordingEventBus, ScriptedSealer, SequentialIds,
 };
+use cortex_domain::time::Timestamp;
+use cortex_domain::usage::UsageReading;
 use cortex_domain::verification::VerificationSpec;
 
 use serde_json::Value;
 
 use crate::{
     ApiDependencies, CortexApi, CreateAgentRequest, McpAccess, OrchestrationConfig, Project,
+    UsageMonitor,
 };
 
 /// The structured-only runtime registered in the fixture.
@@ -67,6 +76,140 @@ pub(crate) const MCP_ENDPOINT: &str = "http://127.0.0.1:47999/mcp";
 pub(crate) const USER_TOKEN: &str = "user-token";
 /// The public URL of a fixture built `with_public_mcp`.
 pub(crate) const PUBLIC_URL: &str = "https://cortex.example.dev";
+
+/// The runtime whose accounts the fixture can manage; with none added it
+/// runs as before.
+pub(crate) const ACCOUNT_RUNTIME: &str = TURN_RUNTIME;
+
+/// The accounts record, in memory.
+#[derive(Default)]
+pub(crate) struct FakeAccountBook(Mutex<AccountBook>);
+
+impl AccountRepository for FakeAccountBook {
+    fn load(&self, _correlation_id: &CorrelationId) -> Result<AccountBook, CortexError> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+
+    fn save(&self, book: &AccountBook, _correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        *self.0.lock().unwrap() = book.clone();
+        Ok(())
+    }
+}
+
+/// What the fake provider says of one account.
+#[derive(Clone)]
+pub(crate) struct SimulatedAccount {
+    pub(crate) auth: AuthState,
+    pub(crate) fingerprint: String,
+    pub(crate) quota: Result<UsageReading, QuotaFailure>,
+}
+
+impl Default for SimulatedAccount {
+    fn default() -> Self {
+        Self {
+            auth: AuthState::SignedIn,
+            fingerprint: "first".to_owned(),
+            quota: Err(QuotaFailure::new(QuotaFailureKind::Unavailable, "not told")),
+        }
+    }
+}
+
+/// A CLI's accounts without files, network or windows. An account is known by
+/// the name of its home folder, the default login as `default`.
+pub(crate) struct FakeAccountDriver {
+    runtime_id: String,
+    accounts: Mutex<HashMap<String, SimulatedAccount>>,
+    /// `(account, may_refresh)` of every quota read.
+    pub(crate) reads: Mutex<Vec<(String, bool)>>,
+    pub(crate) logins: Mutex<Vec<String>>,
+    pub(crate) removed: Mutex<Vec<String>>,
+}
+
+fn account_key(home: Option<&Path>) -> String {
+    home.and_then(Path::file_name).map_or_else(
+        || "default".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+impl FakeAccountDriver {
+    pub(crate) fn new(runtime_id: &str) -> Self {
+        Self {
+            runtime_id: runtime_id.to_owned(),
+            accounts: Mutex::default(),
+            reads: Mutex::default(),
+            logins: Mutex::default(),
+            removed: Mutex::default(),
+        }
+    }
+
+    /// Changes what the provider says of `account` (`default` or an account id).
+    pub(crate) fn tell(&self, account: &str, change: impl FnOnce(&mut SimulatedAccount)) {
+        change(
+            self.accounts
+                .lock()
+                .unwrap()
+                .entry(account.to_owned())
+                .or_default(),
+        );
+    }
+
+    fn of(&self, home: Option<&Path>) -> SimulatedAccount {
+        self.accounts
+            .lock()
+            .unwrap()
+            .get(&account_key(home))
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+impl AccountDriver for FakeAccountDriver {
+    fn runtime_id(&self) -> &str {
+        &self.runtime_id
+    }
+
+    fn prepare_home(&self, _home: &Path, _cid: &CorrelationId) -> Result<(), CortexError> {
+        Ok(())
+    }
+
+    fn launch_environment(&self, home: &Path) -> Vec<(String, String)> {
+        vec![("ACCOUNT_HOME".to_owned(), account_key(Some(home)))]
+    }
+
+    fn probe(&self, home: Option<&Path>, _now: Timestamp, _cid: &CorrelationId) -> AccountProbe {
+        let account = self.of(home);
+        AccountProbe {
+            fingerprint: Some(account.fingerprint),
+            email: Some(format!("{}@example.com", account_key(home))),
+            ..AccountProbe::of(account.auth)
+        }
+    }
+
+    fn quota(
+        &self,
+        home: Option<&Path>,
+        may_refresh: bool,
+        _now: Timestamp,
+        _cid: &CorrelationId,
+    ) -> Result<UsageReading, QuotaFailure> {
+        self.reads
+            .lock()
+            .unwrap()
+            .push((account_key(home), may_refresh));
+        self.of(home).quota
+    }
+
+    fn login(&self, home: &Path, _cid: &CorrelationId) -> Result<(), CortexError> {
+        self.logins.lock().unwrap().push(account_key(Some(home)));
+        Ok(())
+    }
+
+    fn remove_home(&self, home: &Path, _cid: &CorrelationId) -> Result<(), CortexError> {
+        self.removed.lock().unwrap().push(account_key(Some(home)));
+        Ok(())
+    }
+}
 
 /// How the MCP server of a fixture is set up.
 #[derive(Clone, Copy)]
@@ -292,6 +435,7 @@ impl ProcessHandle for FaultyHandle {
 pub(crate) struct FakePlanner {
     outcome: Mutex<Option<Result<String, &'static str>>>,
     goals: Mutex<Vec<String>>,
+    contexts: Mutex<Vec<String>>,
     stopped: AtomicBool,
 }
 
@@ -312,12 +456,21 @@ impl FakePlanner {
     pub(crate) fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
+
+    /// The contexts `propose_in_context` got with each goal, oldest first.
+    pub(crate) fn contexts(&self) -> Vec<String> {
+        self.contexts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 impl PlannerPort for FakePlanner {
-    fn propose(
+    fn propose_in_context(
         &self,
         goal: &str,
+        context: &str,
         _project: &Project,
         correlation_id: &CorrelationId,
     ) -> Result<String, CortexError> {
@@ -325,6 +478,10 @@ impl PlannerPort for FakePlanner {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(goal.to_owned());
+        self.contexts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(context.to_owned());
         let outcome = self
             .outcome
             .lock()
@@ -442,6 +599,30 @@ pub(crate) struct Fixture {
     pub(crate) token_store: Arc<RecordingTokenStore>,
     /// The console transcripts kept between runs (QA-002).
     pub(crate) transcripts: Arc<MemoryTranscripts>,
+    /// Which projects collaborate and the delegations (WIT-22).
+    pub(crate) collaboration: Arc<InMemoryCollaborationRepository>,
+    /// The skill and the `cortex` command of collaboration, without a disk.
+    pub(crate) collaboration_assets: Arc<FakeCollaborationAssets>,
+    pub(crate) snapshots: Arc<FakeSnapshots>,
+    /// What the scan of each project's folder finds, and what the user
+    /// decided about its instruction files (session 04).
+    pub(crate) project_scanner: Arc<FakeProjectScanner>,
+    /// The files the Core wrote (the copies of approved instruction files).
+    pub(crate) filesystem: Arc<FakeFilesystem>,
+    pub(crate) project_context: Arc<InMemoryProjectContext>,
+    /// The project folders' Git repositories and the GitHub links (session 06).
+    pub(crate) local_repository: Arc<FakeLocalRepository>,
+    pub(crate) github_links: Arc<InMemoryGitHubLinks>,
+    /// The Usage Monitor, with no CLI to read: it only sums the turns.
+    pub(crate) usage: Arc<UsageMonitor>,
+    /// Graphify without a process (WIT-58).
+    pub(crate) code_graph: Arc<cortex_domain::testing::FakeCodeGraph>,
+    /// Ponytail and Obscura without files or processes (WIT-59).
+    pub(crate) ponytail: Arc<FakePonytail>,
+    pub(crate) browser: Arc<FakeBrowser>,
+    /// The accounts, simulated (WIT-60).
+    pub(crate) account_book: Arc<FakeAccountBook>,
+    pub(crate) account_driver: Arc<FakeAccountDriver>,
 }
 
 /// The settings and the router of a fixture (S13.1): no router means
@@ -535,6 +716,40 @@ impl Fixture {
         ))
     }
 
+    /// Like `with_runtimes`, with the MCP server on: collaboration needs it
+    /// (WIT-22).
+    pub(crate) fn with_mcp_runtimes(runtimes: FakeRuntimeRegistry) -> Self {
+        Self::with_mcp_routing(runtimes, Routing::default())
+    }
+
+    /// Like `with_mcp_runtimes`, with these ceilings of running Tasks.
+    pub(crate) fn with_mcp_limits(runtimes: FakeRuntimeRegistry, limits: ParallelLimits) -> Self {
+        Self::ready_over(Self::build_over(
+            &[],
+            PROCESS_LIMIT,
+            Mcp::Local,
+            Arc::default(),
+            runtimes,
+            Policies::default(),
+            limits,
+            Routing::default(),
+        ))
+    }
+
+    /// Like `with_mcp_runtimes`, with these settings and router.
+    pub(crate) fn with_mcp_routing(runtimes: FakeRuntimeRegistry, routing: Routing) -> Self {
+        Self::ready_over(Self::build_over(
+            &[],
+            PROCESS_LIMIT,
+            Mcp::Local,
+            Arc::default(),
+            runtimes,
+            Policies::default(),
+            DEFAULT_LIMITS,
+            routing,
+        ))
+    }
+
     /// Like `new`, over `runtimes`, with these settings and router (S13.1).
     pub(crate) fn with_routing(runtimes: FakeRuntimeRegistry, routing: Routing) -> Self {
         Self::ready_over(Self::build_over(
@@ -575,6 +790,7 @@ impl Fixture {
             Policies {
                 hooks: HookCatalog::parse(hooks),
                 behaviors: BehaviorCatalog::parse(behaviors),
+                behavior_fields: Some(behaviors.clone()),
             },
             DEFAULT_LIMITS,
             Routing::default(),
@@ -593,6 +809,7 @@ impl Fixture {
         fixture.api.dispatcher.wait_quiet();
         fixture.api.idle_monitor.wait_quiet();
         fixture.api.supervisor.wait_quiet();
+        fixture.api.collaborators.wait_quiet();
         // The tests count the events of the use cases, not `core.ready`.
         fixture.bus.clear();
         fixture
@@ -714,6 +931,17 @@ impl Fixture {
         let bus = Arc::new(RecordingEventBus::new());
         let projects = Arc::new(InMemoryProjectRepository::new());
         let clock = Arc::new(FakeClock::new(1_000));
+        let policy_storage = Arc::new(cortex_domain::testing::InMemoryStorage::default());
+        if let Some(fields) = &policies.behavior_fields {
+            cortex_domain::ports::StoragePort::write_record(
+                policy_storage.as_ref(),
+                "behaviors",
+                cortex_domain::behavior::SCHEMA_VERSION,
+                fields,
+                &CorrelationId::generate(&SequentialIds::new("policies")),
+            )
+            .expect("an in-memory record is always written");
+        }
         let ids = Arc::new(SequentialIds::new("id"));
         let agents = Arc::new(AgentManager::new(
             Arc::new(InMemoryAgentRepository::new()),
@@ -748,13 +976,27 @@ impl Fixture {
         let jitter = Arc::new(FixedJitter::new(0));
         let token_store = Arc::new(RecordingTokenStore::default());
         let transcripts = Arc::new(MemoryTranscripts::default());
+        let collaboration = Arc::new(InMemoryCollaborationRepository::default());
+        let collaboration_assets = Arc::new(FakeCollaborationAssets::default());
+        let snapshots = Arc::new(FakeSnapshots::default());
+        let filesystem = Arc::new(FakeFilesystem::with_directories(
+            std::iter::once(root.clone()).chain(directories.iter().cloned()),
+        ));
+        let project_scanner = Arc::new(FakeProjectScanner::default());
+        let project_context = Arc::new(InMemoryProjectContext::default());
+        let local_repository = Arc::new(FakeLocalRepository::default());
+        let github_links = Arc::new(InMemoryGitHubLinks::default());
+        let usage = UsageMonitor::new(Vec::new(), clock.clone(), ids.clone(), log.clone());
+        let code_graph = Arc::new(cortex_domain::testing::FakeCodeGraph::default());
+        let ponytail = Arc::new(FakePonytail::default());
+        let browser = Arc::new(FakeBrowser::default());
+        let account_book = Arc::new(FakeAccountBook::default());
+        let account_driver = Arc::new(FakeAccountDriver::new(ACCOUNT_RUNTIME));
         let api = CortexApi::new(ApiDependencies {
             log: log.clone(),
             ids,
             clock: clock.clone(),
-            filesystem: Arc::new(FakeFilesystem::with_directories(
-                std::iter::once(root.clone()).chain(directories.iter().cloned()),
-            )),
+            filesystem: filesystem.clone(),
             projects: projects.clone(),
             agents: agents.clone(),
             sessions: sessions.clone(),
@@ -789,6 +1031,7 @@ impl Fixture {
             setup_record: setup_record.clone(),
             hooks: policies.hooks,
             behaviors: policies.behaviors,
+            policy_storage,
             verification: std::collections::HashMap::new(),
             verification_commands: verification_gate.clone(),
             planner: planner.clone(),
@@ -803,6 +1046,23 @@ impl Fixture {
                 None => Arc::new(NoRouter) as Arc<dyn ModelRouterPort>,
             },
             transcripts: transcripts.clone(),
+            collaboration: collaboration.clone(),
+            collaboration_assets: collaboration_assets.clone(),
+            snapshots: snapshots.clone(),
+            project_scanner: project_scanner.clone(),
+            project_context: project_context.clone(),
+            local_repository: local_repository.clone(),
+            github_links: github_links.clone(),
+            usage: usage.clone(),
+            code_graph: code_graph.clone(),
+            ponytail: ponytail.clone(),
+            browser: browser.clone(),
+            accounts: crate::AccountsDeps {
+                repository: account_book.clone(),
+                drivers: vec![account_driver.clone()],
+                root: PathBuf::from("accounts"),
+                tick: None,
+            },
         });
         Self {
             api,
@@ -831,6 +1091,20 @@ impl Fixture {
             jitter,
             token_store,
             transcripts,
+            collaboration,
+            collaboration_assets,
+            snapshots,
+            project_scanner,
+            project_context,
+            local_repository,
+            github_links,
+            filesystem,
+            usage,
+            code_graph,
+            ponytail,
+            browser,
+            account_book,
+            account_driver,
         }
     }
 }
@@ -840,6 +1114,8 @@ impl Fixture {
 struct Policies {
     hooks: HookCatalog,
     behaviors: BehaviorCatalog,
+    /// What `behaviors.json` holds, for the screen that edits it.
+    behavior_fields: Option<Value>,
 }
 
 fn standard_runtimes() -> FakeRuntimeRegistry {
@@ -847,4 +1123,105 @@ fn standard_runtimes() -> FakeRuntimeRegistry {
         .with_terminal(TERMINAL_RUNTIME)
         .with_runtime(FakeRuntime::with_turns(TURN_RUNTIME))
         .with_runtime(FakeRuntime::per_turn(PER_TURN_RUNTIME))
+}
+
+/// Ponytail's state as a test sets it, and the install commands it names
+/// per runtime (none unless set).
+#[derive(Default)]
+pub(crate) struct FakePonytail {
+    pub(crate) report: Mutex<Option<cortex_domain::ponytail::PonytailReport>>,
+    pub(crate) commands: Mutex<HashMap<String, Vec<cortex_domain::setup::CommandSpec>>>,
+}
+
+impl cortex_domain::ponytail::PonytailPort for FakePonytail {
+    fn report(&self) -> cortex_domain::ponytail::PonytailReport {
+        self.report.lock().unwrap().clone().unwrap_or_else(|| cortex_domain::ponytail::PonytailReport {
+            integrations: Vec::new(),
+            active_mode: None,
+            default_mode: "full".to_owned(),
+            ledger: Default::default(),
+        })
+    }
+
+    fn install_commands(&self, runtime_id: &str, executable: &Path) -> Vec<cortex_domain::setup::CommandSpec> {
+        let mut commands = self.commands.lock().unwrap().get(runtime_id).cloned().unwrap_or_default();
+        for command in &mut commands {
+            command.executable = executable.to_path_buf();
+        }
+        commands
+    }
+}
+
+/// Obscura without a process: sessions live in memory, a call answers
+/// `<action> <arguments>`, and a fetch answers `# <url>`.
+#[derive(Default)]
+pub(crate) struct FakeBrowser {
+    pub(crate) installed: AtomicBool,
+    pub(crate) sessions: Mutex<Vec<cortex_domain::browser::BrowserSession>>,
+    pub(crate) calls: Mutex<Vec<(String, String, serde_json::Value)>>,
+    pub(crate) closed_all: AtomicBool,
+    opened: AtomicUsize,
+}
+
+impl cortex_domain::browser::BrowserPort for FakeBrowser {
+    fn installation(&self) -> cortex_domain::browser::BrowserInstall {
+        let installed = self.installed.load(Ordering::SeqCst);
+        cortex_domain::browser::BrowserInstall {
+            installed,
+            version: cortex_domain::browser::OBSCURA_VERSION,
+            sha256: cortex_domain::browser::OBSCURA_ARCHIVE_SHA256,
+            dir: PathBuf::from("tools/obscura/0.2.8"),
+            executable: installed.then(|| PathBuf::from("tools/obscura/0.2.8/obscura.exe")),
+        }
+    }
+
+    fn install(&self, progress: &dyn Fn(u64, u64), cancel: &AtomicBool, correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(CortexError::new("browser.install_cancelled", ErrorCategory::User, "cancelled", correlation_id));
+        }
+        progress(10, 10);
+        self.installed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn open(&self, owner: cortex_domain::process::ProcessOwner, correlation_id: &CorrelationId) -> Result<cortex_domain::browser::BrowserSession, CortexError> {
+        if !self.installed.load(Ordering::SeqCst) {
+            return Err(CortexError::new("browser.not_installed", ErrorCategory::User, "not installed", correlation_id));
+        }
+        let number = self.opened.fetch_add(1, Ordering::SeqCst) + 1;
+        let session = cortex_domain::browser::BrowserSession {
+            session_id: format!("browser-{number}"),
+            agent_id: owner.agent_id.as_str().to_owned(),
+            owner,
+            pid: 100 + number as u32,
+            started_at: cortex_domain::time::Timestamp::from_unix_millis(0),
+            last_used_at: cortex_domain::time::Timestamp::from_unix_millis(0),
+            url: None,
+            calls: 0,
+        };
+        self.sessions.lock().unwrap().push(session.clone());
+        Ok(session)
+    }
+
+    fn call(&self, session_id: &str, action: &str, arguments: serde_json::Value, _: &CorrelationId) -> Result<String, CortexError> {
+        self.calls.lock().unwrap().push((session_id.to_owned(), action.to_owned(), arguments.clone()));
+        Ok(format!("{action} {arguments}"))
+    }
+
+    fn close(&self, session_id: &str, _: &CorrelationId) {
+        self.sessions.lock().unwrap().retain(|session| session.session_id != session_id);
+    }
+
+    fn sessions(&self) -> Vec<cortex_domain::browser::BrowserSession> {
+        self.sessions.lock().unwrap().clone()
+    }
+
+    fn fetch(&self, url: &str, _: &CorrelationId) -> Result<String, CortexError> {
+        Ok(format!("# {url}"))
+    }
+
+    fn close_all(&self, _: &CorrelationId) {
+        self.closed_all.store(true, Ordering::SeqCst);
+        self.sessions.lock().unwrap().clear();
+    }
 }

@@ -2,106 +2,243 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 0 24px;
+}
+
+.filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 20px 12px;
+}
+
+.pill {
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.pill:hover {
+  color: var(--text);
+}
+
+.pillOn,
+.pillOn:hover {
+  border-color: var(--primary-hover);
+  background: var(--selected);
+  color: var(--text);
 }
 
 .notice {
-  padding: 12px 16px 0;
+  padding: 0 20px 12px;
 }
 
-/* Columns plus the 16px padding on each side. */
 .table {
-  min-width: 1100px;
+  display: flex;
+  flex-direction: column;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+}
+
+/* The group's header: a band across the list with the group's ring, name and count. */
+.groupHead {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 20px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.groupHead:active {
+  transform: none;
+}
+
+.groupLabel {
+  font-weight: 600;
+}
+
+.groupCount {
+  color: var(--text-disabled);
+  font-variant-numeric: tabular-nums;
+}
+
+.chevron {
+  flex: none;
+  color: var(--text-disabled);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.chevron[data-open] {
+  transform: rotate(90deg);
+}
+
+.entry {
+  display: flex;
+  flex-direction: column;
 }
 
 .row {
-  display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(140px, 1fr) 110px 190px minmax(200px, 2fr) 190px;
-  column-gap: 12px;
+  height: 40px;
+  display: flex;
   align-items: center;
-  padding: 0 16px;
+  gap: 10px;
+  padding: 0 20px 0 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  cursor: pointer;
+  animation: fade-in var(--dur) ease both;
 }
 
-.head {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  height: 26px;
-  background: var(--bg);
-  border-bottom: 1px solid var(--border);
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-disabled);
+.row:hover,
+.row:focus-visible {
+  background: var(--elevated);
+  outline: none;
 }
 
-.data {
-  height: 32px;
-  border-bottom: 1px solid var(--surface);
+.nested {
+  padding-left: 38px;
+}
+
+.chevronSlot {
+  width: 14px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+
+.key {
+  flex: none;
+  min-width: 64px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
   font-size: 12px;
   color: var(--text-secondary);
 }
 
-/* The routing decision of an attempt, or the evidence of a Task, under its row. */
-.routing,
-.detailRow {
-  padding: 2px 16px 4px;
-  border-bottom: 1px solid var(--surface);
+.dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
 }
 
-.name {
+.title {
   min-width: 0;
-  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.task {
+  white-space: nowrap;
   color: var(--text);
 }
 
-.cause {
-  color: var(--failure);
-}
-
-.actions {
-  display: flex;
-  justify-content: flex-end;
+.count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
-/* Where a Task stands in the graph of its Objective. */
-.graph {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-disabled);
-  overflow-wrap: anywhere;
+.countTrack {
+  width: 36px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--border);
 }
 
-/* The form that moves a Task to another Agent. */
-.move {
+.countTrack span {
+  display: block;
+  height: 100%;
+  background: var(--violet);
+}
+
+.fill {
+  flex: 1;
+}
+
+/* The row's own actions show while the pointer is on it. */
+.quick {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity var(--dur-fast) ease;
 }
 
-.select {
-  width: 240px;
-  max-width: 100%;
+.row:hover .quick,
+.row:focus-within .quick {
+  opacity: 1;
+}
+
+.quickButton {
   height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--bg);
-  color: var(--text);
+  background: var(--surface);
+  color: var(--text-secondary);
   font-size: 12px;
-  outline: none;
+  cursor: pointer;
 }
 
-.select:focus-visible {
-  border-color: var(--primary-hover);
+.quickButton:hover {
+  color: var(--text);
+}
+
+.removeButton {
+  width: 26px;
+  justify-content: center;
+  padding: 0;
+}
+
+.removeButton:hover {
+  color: var(--failure);
+  border-color: color-mix(in srgb, var(--failure) 45%, var(--border));
+}
+
+.assignee {
+  width: 20px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+
+.date {
+  width: 52px;
+  flex: none;
+  text-align: right;
+  font-size: 12px;
+  color: var(--text-disabled);
+  font-variant-numeric: tabular-nums;
 }
 
 .empty {
   margin: 0;
-  padding: 24px 16px;
+  padding: 24px 20px;
   color: var(--text-disabled);
 }

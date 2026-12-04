@@ -50,10 +50,6 @@ interface CollaborationApi {
   collaboration: CollaborationDto | null;
   /** Why the last read failed; the answer above is then the previous one, if any. */
   error: ErrorDto | null;
-  /** The switch is changing. */
-  changing: boolean;
-  /** Turns it on or off for `projectId`. Rejects with an `ErrorDto` (`collaboration.mcp_off`, `collaboration.cli_missing`...). */
-  setEnabled(enabled: boolean): Promise<void>;
 }
 
 const CollaborationContext = createContext<CollaborationApi | null>(null);
@@ -87,7 +83,6 @@ export function CollaborationProvider({ client, children }: { client: CortexClie
     null;
 
   const [snapshot, setSnapshot] = useState<Snapshot>({ projectId: null, collaboration: null, error: null });
-  const [changing, setChanging] = useState(false);
   const current = useRef<string | null>(projectId);
   current.current = projectId;
   const reading = useRef<{ again: boolean } | null>(null);
@@ -148,24 +143,6 @@ export function CollaborationProvider({ client, children }: { client: CortexClie
     };
   }, [client, refresh]);
 
-  const setEnabled = useCallback(
-    async (enabled: boolean) => {
-      const asked = current.current;
-      if (asked === null) return;
-      setChanging(true);
-      try {
-        const collaboration = await client.setCollaboration(asked, enabled);
-        setSnapshot({ projectId: asked, collaboration, error: null });
-      } catch (reason) {
-        throw toErrorDto(reason);
-      } finally {
-        setChanging(false);
-        void refresh();
-      }
-    },
-    [client, refresh],
-  );
-
   const api = useMemo<CollaborationApi>(
     () => ({
       projects,
@@ -173,10 +150,8 @@ export function CollaborationProvider({ client, children }: { client: CortexClie
       choose: setChosen,
       collaboration: snapshot.projectId === projectId ? snapshot.collaboration : null,
       error: snapshot.error,
-      changing,
-      setEnabled,
     }),
-    [projects, projectId, snapshot, changing, setEnabled],
+    [projects, projectId, snapshot],
   );
 
   return <CollaborationContext.Provider value={api}>{children}</CollaborationContext.Provider>;

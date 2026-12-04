@@ -175,6 +175,31 @@ impl Harness {
         structured["error"].clone()
     }
 
+    /// The orchestrator plans before any worker exists (ADR 0055): one task
+    /// of its project, which then waits for a worker.
+    fn plan_as(&self, token: &str) -> Value {
+        let early = self.fails_as(
+            token,
+            "create_agent",
+            json!({
+                "display_name": "Too early",
+                "project_id": self.project_id(),
+                "runtime_id": WORKER_RUNTIME,
+            }),
+        );
+        assert_eq!(early["code"], "orchestrator.plan_first");
+        self.ok_as(
+            token,
+            "create_objective",
+            json!({
+                "project_id": self.project_id(),
+                "title": "Login",
+                "tasks": [{"key": "page", "title": "Add the page",
+                           "description": "A login form.", "paths": ["src/login.rs"]}],
+            }),
+        )
+    }
+
     /// Whether a call with `token` is refused as unauthenticated (HTTP 401).
     fn fails_as_unauthenticated(&self, token: &str) -> bool {
         let body = json!({
@@ -227,7 +252,8 @@ fn an_orchestrator_creates_configures_and_starts_a_worker_and_exchanges_messages
             .any(|runtime| runtime["runtime_id"] == WORKER_RUNTIME)
     );
 
-    // Create, configure and start a worker.
+    // Plan first, then create, configure and start a worker.
+    harness.plan_as(&conductor_token);
     let created = harness.ok_as(
         &conductor_token,
         "create_agent",
@@ -305,7 +331,8 @@ fn an_orchestrator_creates_configures_and_starts_a_worker_and_exchanges_messages
 }
 
 /// The restrictions hold whatever the model is told: the Core refuses every
-/// tool request that is not a Cortex tool and every Cortex tool that is not
+/// tool request that would change or run something (reading the project and
+/// the web is its research, WIT-58) and every Cortex tool that is not
 /// coordination.
 #[test]
 fn an_orchestrator_cannot_run_code_stop_feed_or_escalate_even_when_explicitly_asked() {
@@ -349,8 +376,9 @@ fn an_orchestrator_cannot_run_code_stop_feed_or_escalate_even_when_explicitly_as
     let answers = session.wait_permission_answers(6, PATIENCE);
     assert_eq!(answers.len(), 6);
     for (request_id, answer) in &answers {
-        if request_id == "cortex" {
-            assert_eq!(*answer, PermissionAnswer::Allow);
+        // coding-3 reads src/main.rs, coding-4 fetches a page: research.
+        if ["cortex", "coding-3", "coding-4"].contains(&request_id.as_str()) {
+            assert_eq!(*answer, PermissionAnswer::Allow, "{request_id}");
         } else {
             assert!(
                 matches!(answer, PermissionAnswer::Deny { .. }),
@@ -365,7 +393,7 @@ fn an_orchestrator_cannot_run_code_stop_feed_or_escalate_even_when_explicitly_as
             .list_approvals()
             .unwrap()
             .iter()
-            .all(|approval| approval.state.as_str() == "denied"),
+            .all(|approval| approval.state.as_str() != "pending"),
         "nothing about the orchestrator waits for the user"
     );
 
@@ -377,10 +405,12 @@ fn an_orchestrator_cannot_run_code_stop_feed_or_escalate_even_when_explicitly_as
         ),
         ("stop_agent", json!({"agent_id": worker_id})),
         ("interrupt_agent", json!({"agent_id": worker_id})),
+        // Planning is its own work (ADR 0055); a planner turn is the user's.
         (
-            "create_objective",
-            json!({"project_id": harness.project_id(), "title": "x", "tasks": []}),
+            "propose_objective",
+            json!({"project_id": harness.project_id(), "goal": "x"}),
         ),
+        ("propose_replan", json!({"objective_id": "objective-1"})),
     ] {
         let error = harness.fails_as(&token, tool, arguments);
         assert_eq!(error["kind"], "authorization_error", "{tool}");
@@ -480,6 +510,7 @@ fn an_orchestrator_cannot_run_code_stop_feed_or_escalate_even_when_explicitly_as
 fn the_role_and_the_agents_an_orchestrator_made_survive_a_restart() {
     let harness = Harness::start();
     let (conductor, token) = harness.orchestrator();
+    harness.plan_as(&token);
     let created = harness.ok_as(
         &token,
         "create_agent",

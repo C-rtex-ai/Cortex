@@ -1,5 +1,5 @@
-//! Native collaboration between the Agents of a project (WIT-22, ADR 0035).
-//! A person turns it on per project. From then on the Agents of that project
+//! Native collaboration between the Agents of a project (WIT-22, ADR 0037).
+//! It is always on for every project, set up when Cortex starts. From then on the Agents of that project
 //! that were started with the `cortex` command and the collaboration skill can
 //! see each other, exchange messages over the Message Bus (ADR 0025) and ask
 //! each other for Tasks. This module holds what is decided without I/O: which
@@ -22,7 +22,7 @@ pub const CORTEX_CLI: &str = "cortex_cli";
 /// The skill Cortex delivers to the Agents of a collaborating project.
 pub const SKILL_NAME: &str = "cortex-collaboration";
 /// Raise it when [`SKILL_TEXT`] changes.
-pub const SKILL_VERSION: &str = "1.0.0";
+pub const SKILL_VERSION: &str = "1.1.0";
 pub const SKILL_DESCRIPTION: &str =
     "Find peer agents, message them and hand work to them with the cortex command.";
 /// What the Agents read, byte for byte; the Application checks the copy on

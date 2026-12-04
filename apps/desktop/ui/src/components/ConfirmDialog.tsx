@@ -14,6 +14,8 @@ interface ConfirmDialogProps {
   busyLabel: string;
   /** Draws the confirm button as destructive; the action cannot be undone. */
   destructive?: boolean;
+  /** Keeps the confirm button off, while what the question is about is not known yet or there is nothing to do. */
+  confirmDisabled?: boolean;
   /** Resolves once the action is done; the dialog then closes itself through `onClose`. */
   onConfirm: () => Promise<void> | void;
   onClose: () => void;
@@ -31,6 +33,7 @@ export function ConfirmDialog({
   confirmLabel,
   busyLabel,
   destructive = false,
+  confirmDisabled = false,
   onConfirm,
   onClose,
 }: ConfirmDialogProps) {
@@ -78,7 +81,11 @@ export function ConfirmDialog({
           <Button ref={cancel} onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button type="submit" className={destructive ? styles.destructive : undefined} disabled={busy}>
+          <Button
+            type="submit"
+            className={destructive ? styles.destructive : undefined}
+            disabled={busy || confirmDisabled}
+          >
             {busy ? busyLabel : confirmLabel}
           </Button>
         </div>

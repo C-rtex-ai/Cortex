@@ -15,6 +15,8 @@ const APP_DIR_NAME: &str = "Cortex";
 const LOGS_DIR_NAME: &str = "logs";
 const SKILLS_DIR_NAME: &str = "skills";
 const WORKTREES_DIR_NAME: &str = "worktrees";
+const SNAPSHOTS_DIR_NAME: &str = "snapshots";
+const WORKSPACE_DIR_NAME: &str = ".cortex";
 
 /// Single source of the Cortex directory layout (Plan §6.4, §47.14). Everything
 /// Cortex persists lives under one per-user data directory owned by a single
@@ -74,6 +76,21 @@ impl CortexDirs {
     /// history.
     pub fn default_data_dir(correlation_id: &CorrelationId) -> Result<PathBuf, CortexError> {
         Ok(default_base_dir(&|name| std::env::var_os(name), correlation_id)?.join(APP_DIR_NAME))
+    }
+
+    /// The data directory of the workspace in `folder`: its `.cortex` folder,
+    /// so the files Cortex writes stay out of the folder itself. A path that
+    /// already names a `.cortex` folder is that data directory.
+    pub fn workspace_data_dir(folder: &Path) -> PathBuf {
+        let named_cortex = folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(WORKSPACE_DIR_NAME));
+        if named_cortex {
+            folder.to_path_buf()
+        } else {
+            folder.join(WORKSPACE_DIR_NAME)
+        }
     }
 
     fn resolve(
@@ -151,6 +168,11 @@ impl CortexDirs {
     /// The global skills (ADR 0014), one folder per skill.
     pub fn skills_dir(&self) -> PathBuf {
         self.data_dir.join(SKILLS_DIR_NAME)
+    }
+
+    /// The snapshots of the projects' folders (ADR 0043), one folder per project.
+    pub fn snapshots_dir(&self) -> PathBuf {
+        self.data_dir.join(SNAPSHOTS_DIR_NAME)
     }
 
     /// The worktrees of isolated Tasks (ADR 0027), one folder per Task.
@@ -310,6 +332,20 @@ mod tests {
         assert_eq!(
             dirs.remembered_skipped(),
             Some("workspaces.json is not a valid record")
+        );
+    }
+
+    #[test]
+    fn a_workspace_folder_keeps_its_files_in_a_cortex_folder() {
+        let folder = Path::new("workspace-folder");
+
+        assert_eq!(
+            CortexDirs::workspace_data_dir(folder),
+            folder.join(".cortex")
+        );
+        assert_eq!(
+            CortexDirs::workspace_data_dir(&folder.join(".cortex")),
+            folder.join(".cortex")
         );
     }
 

@@ -188,9 +188,9 @@ fn skills_on_disk_reach_the_runtime_only_once_enabled_and_the_decisions_survive_
     assert_eq!(
         states(&found),
         [
-            ("global/review".to_owned(), "disabled".to_owned()),
-            ("global/style".to_owned(), "disabled".to_owned()),
-            (project_skill.clone(), "disabled".to_owned()),
+            ("global/review".to_owned(), "enabled".to_owned()),
+            ("global/style".to_owned(), "enabled".to_owned()),
+            (project_skill.clone(), "enabled".to_owned()),
         ]
     );
     assert_eq!(found["invalid"][0]["skill_id"], "global/broken");

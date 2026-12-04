@@ -1,7 +1,7 @@
 //! Test doubles shared by the tests of every layer. Available to other crates
 //! through the `testing` feature; they are not part of the production API.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -9,8 +9,10 @@ use std::thread;
 use std::time::Duration;
 
 use crate::agent::{Agent, AgentRole, InteractionMode};
-use crate::approval::{PERMISSION_PROMPTS, PermissionAnswer, ToolRequest};
+use crate::code_graph::{CodeGraphPort, GraphBuild, GraphQuestion, GraphStatus};
+use crate::collaboration::CollaborationLog;
 use crate::conversation::Conversation;
+use crate::approval::{PERMISSION_PROMPTS, PermissionAnswer, ToolRequest};
 use crate::error::{CortexError, ErrorCategory};
 use crate::event::{Event, EventSubscriber, Subscription};
 use crate::handoff::{Artifact, ArtifactState, OutputSealer, Refusal, RefusedOutput, Sealed};
@@ -19,17 +21,21 @@ use crate::message::MessageLog;
 use crate::model_routing::MODEL_SWITCHING;
 use crate::oauth::{OAuthRecords, OAuthStore};
 use crate::ports::{
-    AgentRepository, ClockPort, ConversationRepository, EventBusPort, FilesystemPort, IdPort,
-    JitterPort, MessageRepository, ModelRouterPort, ObjectiveRepository, ProcessHandle,
-    ProcessObserver, ProcessPort, ProjectRepository, ProposalRepository, RouterStatus,
-    RuntimeRegistryPort, SettingsRepository, SetupRecordRepository, SkillApprovalRepository,
-    SkillSourcePort,
+    AgentRepository, ClockPort, CollaborationAssets, CollaborationRepository,
+    ConversationRepository, EventBusPort, FilesystemPort, IdPort, InstalledSkill, JitterPort,
+    MessageRepository, ModelRouterPort, ObjectiveRepository, ProcessHandle, ProcessObserver,
+    ProcessPort, ProjectContextRepository, ProjectRepository, ProjectScannerPort,
+    ProposalRepository, RouterStatus, RuntimeRegistryPort, SettingsRepository,
+    SetupRecordRepository, SkillApprovalRepository, SkillSourcePort,
 };
 use crate::process::{
-    OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessSnapshot, ProcessSpec,
-    ProcessState,
+    EnvVar, OrphanReconciliation, OutputStream, ProcessExit, ProcessIo, ProcessSnapshot,
+    ProcessSpec, ProcessState,
 };
 use crate::project::Project;
+use crate::project_context::{
+    InstructionDecision, InstructionFile, ProjectContext, ProjectScan, RootAccess,
+};
 use crate::proposal::ProposalLog;
 use crate::runtime::{
     AgentRuntime, HealthReport, ModelOptions, ModelSupport, ProcessStrategy,
@@ -43,6 +49,7 @@ use crate::setup::{
     RuntimeSetup,
 };
 use crate::skill::{SkillApproval, SkillCatalog, SkillRef};
+use crate::snapshot::{RestoreReport, SnapshotInfo, SnapshotPort, SnapshotReason};
 use crate::task::Objective;
 use crate::terminal::TerminalSize;
 use crate::time::Timestamp;
@@ -187,6 +194,176 @@ impl ProjectRepository for InMemoryProjectRepository {
 
     fn list(&self, _correlation_id: &CorrelationId) -> Result<Vec<Project>, CortexError> {
         Ok(lock(&self.projects).clone())
+    }
+
+    fn remove(
+        &self,
+        project_id: &ProjectId,
+        correlation_id: &CorrelationId,
+    ) -> Result<bool, CortexError> {
+        if self.fail_writes.load(Ordering::SeqCst) {
+            return Err(write_failed(correlation_id));
+        }
+        let mut projects = lock(&self.projects);
+        let before = projects.len();
+        projects.retain(|stored| stored.project_id() != project_id);
+        Ok(projects.len() < before)
+    }
+}
+
+/// A `ProjectScannerPort` that reads nothing: the scan of a project is the
+/// one the test set for its root (an empty scan otherwise), and every folder
+/// is readable unless the test said otherwise.
+#[derive(Default)]
+pub struct FakeProjectScanner {
+    scans: Mutex<Vec<(PathBuf, ProjectScan)>>,
+    denied: Mutex<Vec<(PathBuf, RootAccess)>>,
+    asked: AtomicUsize,
+    files: Mutex<Vec<(PathBuf, Vec<String>)>>,
+}
+
+impl FakeProjectScanner {
+    pub fn set_scan(&self, root: impl Into<PathBuf>, scan: ProjectScan) {
+        let root = root.into();
+        let mut scans = lock(&self.scans);
+        scans.retain(|(stored, _)| *stored != root);
+        scans.push((root, scan));
+    }
+
+    pub fn set_access(&self, root: impl Into<PathBuf>, access: RootAccess) {
+        let root = root.into();
+        let mut denied = lock(&self.denied);
+        denied.retain(|(stored, _)| *stored != root);
+        denied.push((root, access));
+    }
+
+    /// The files `files` lists, and `file` finds, under `root`.
+    pub fn set_files(&self, root: impl Into<PathBuf>, files: &[&str]) {
+        let root = root.into();
+        let mut held = lock(&self.files);
+        held.retain(|(stored, _)| *stored != root);
+        held.push((root, files.iter().map(|file| (*file).to_owned()).collect()));
+    }
+
+    /// How many scans were asked for.
+    pub fn scans(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+impl ProjectScannerPort for FakeProjectScanner {
+    fn access(&self, root: &Path, _correlation_id: &CorrelationId) -> RootAccess {
+        lock(&self.denied)
+            .iter()
+            .find(|(stored, _)| stored == root)
+            .map_or(RootAccess::Readable, |(_, access)| access.clone())
+    }
+
+    fn scan(&self, project: &Project, _correlation_id: &CorrelationId) -> ProjectScan {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        lock(&self.scans)
+            .iter()
+            .find(|(stored, _)| stored == project.root_path())
+            .map(|(_, scan)| scan.clone())
+            .unwrap_or_default()
+    }
+
+    fn instructions(
+        &self,
+        project: &Project,
+        _correlation_id: &CorrelationId,
+    ) -> Vec<InstructionFile> {
+        lock(&self.scans)
+            .iter()
+            .find(|(stored, _)| stored == project.root_path())
+            .map(|(_, scan)| scan.instructions.clone())
+            .unwrap_or_default()
+    }
+
+    fn files(&self, project: &Project, _correlation_id: &CorrelationId) -> Vec<String> {
+        lock(&self.files)
+            .iter()
+            .find(|(stored, _)| stored == project.root_path())
+            .map(|(_, files)| files.clone())
+            .unwrap_or_default()
+    }
+
+    fn file(
+        &self,
+        project: &Project,
+        relative: &str,
+        correlation_id: &CorrelationId,
+    ) -> Option<PathBuf> {
+        self.files(project, correlation_id)
+            .iter()
+            .any(|file| file == relative)
+            .then(|| project.root_path().join(relative))
+    }
+}
+
+/// `ProjectContextRepository` in memory.
+#[derive(Default)]
+pub struct InMemoryProjectContext {
+    contexts: Mutex<Vec<ProjectContext>>,
+}
+
+impl ProjectContextRepository for InMemoryProjectContext {
+    fn snapshot_path(&self, project_id: &ProjectId, fingerprint: &str) -> PathBuf {
+        PathBuf::from("C:/Cortex Fixture/project-context")
+            .join(project_id.as_str())
+            .join(format!("{fingerprint}.md"))
+    }
+
+    fn decisions(
+        &self,
+        project_id: &ProjectId,
+        _correlation_id: &CorrelationId,
+    ) -> Result<Vec<InstructionDecision>, CortexError> {
+        Ok(lock(&self.contexts)
+            .iter()
+            .find(|context| &context.project_id == project_id)
+            .map(|context| context.decisions.clone())
+            .unwrap_or_default())
+    }
+
+    fn decide(
+        &self,
+        project_id: &ProjectId,
+        decision: &InstructionDecision,
+        _correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let mut contexts = lock(&self.contexts);
+        let index = match contexts
+            .iter()
+            .position(|context| &context.project_id == project_id)
+        {
+            Some(index) => index,
+            None => {
+                contexts.push(ProjectContext {
+                    project_id: project_id.clone(),
+                    decisions: Vec::new(),
+                });
+                contexts.len() - 1
+            }
+        };
+        let decisions = &mut contexts[index].decisions;
+        match decisions
+            .iter_mut()
+            .find(|stored| stored.path == decision.path)
+        {
+            Some(stored) => *stored = decision.clone(),
+            None => decisions.push(decision.clone()),
+        }
+        Ok(())
+    }
+
+    fn forget(
+        &self,
+        project_id: &ProjectId,
+        _correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        lock(&self.contexts).retain(|context| &context.project_id != project_id);
+        Ok(())
     }
 }
 
@@ -701,6 +878,125 @@ impl MessageRepository for InMemoryMessageRepository {
     }
 }
 
+/// The collaboration in memory, like the file repository: replaced whole.
+#[derive(Default)]
+pub struct InMemoryCollaborationRepository {
+    log: Mutex<CollaborationLog>,
+    fail_writes: AtomicBool,
+}
+
+impl InMemoryCollaborationRepository {
+    /// While `true`, `save` fails with an `Integration` error and changes
+    /// nothing.
+    pub fn fail_writes(&self, fail: bool) {
+        self.fail_writes.store(fail, Ordering::SeqCst);
+    }
+}
+
+impl CollaborationRepository for InMemoryCollaborationRepository {
+    fn load(&self, _correlation_id: &CorrelationId) -> Result<CollaborationLog, CortexError> {
+        Ok(lock(&self.log).clone())
+    }
+
+    fn save(
+        &self,
+        log: &CollaborationLog,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        if self.fail_writes.load(Ordering::SeqCst) {
+            return Err(write_failed(correlation_id));
+        }
+        *lock(&self.log) = log.clone();
+        Ok(())
+    }
+}
+
+/// The skill and the `cortex` command of collaboration, without a disk: the
+/// skill's reference is fixed and the path variable is `PATH=<folder>`.
+pub struct FakeCollaborationAssets {
+    folder: PathBuf,
+    missing_cli: AtomicBool,
+    fail_install: AtomicBool,
+    repaired: AtomicBool,
+    installs: AtomicUsize,
+}
+
+impl Default for FakeCollaborationAssets {
+    fn default() -> Self {
+        Self {
+            folder: PathBuf::from(r"C:\fake\cortex-collaboration"),
+            missing_cli: AtomicBool::new(false),
+            fail_install: AtomicBool::new(false),
+            repaired: AtomicBool::new(false),
+            installs: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl FakeCollaborationAssets {
+    /// While `true`, `cli_path` says the `cortex` command is not there.
+    pub fn missing_cli(&self, missing: bool) {
+        self.missing_cli.store(missing, Ordering::SeqCst);
+    }
+
+    /// While `true`, `install_skill` fails.
+    pub fn fail_install(&self, fail: bool) {
+        self.fail_install.store(fail, Ordering::SeqCst);
+    }
+
+    /// The next installs report that they wrote the file again.
+    pub fn repaired(&self, repaired: bool) {
+        self.repaired.store(repaired, Ordering::SeqCst);
+    }
+
+    /// How many times the skill was installed or checked.
+    pub fn installs(&self) -> usize {
+        self.installs.load(Ordering::SeqCst)
+    }
+
+    pub fn folder(&self) -> PathBuf {
+        self.folder.clone()
+    }
+}
+
+impl CollaborationAssets for FakeCollaborationAssets {
+    fn install_skill(&self, correlation_id: &CorrelationId) -> Result<InstalledSkill, CortexError> {
+        self.installs.fetch_add(1, Ordering::SeqCst);
+        if self.fail_install.load(Ordering::SeqCst) {
+            return Err(write_failed(correlation_id));
+        }
+        Ok(InstalledSkill {
+            skill: SkillRef {
+                name: crate::collaboration::SKILL_NAME.to_owned(),
+                version: crate::collaboration::SKILL_VERSION.to_owned(),
+                description: crate::collaboration::SKILL_DESCRIPTION.to_owned(),
+                content_path: self.folder.join("SKILL.md"),
+            },
+            digest: "fake-digest".to_owned(),
+            repaired: self.repaired.load(Ordering::SeqCst),
+        })
+    }
+
+    fn cli_path(&self, correlation_id: &CorrelationId) -> Result<EnvVar, CortexError> {
+        if self.missing_cli.load(Ordering::SeqCst) {
+            return Err(CortexError::new(
+                "collaboration.cli_missing",
+                ErrorCategory::Integration,
+                "The cortex command is not next to the app",
+                correlation_id,
+            ));
+        }
+        Ok(EnvVar {
+            name: "PATH".to_owned(),
+            value: crate::secret::Secret::new(r"C:\fake\bin"),
+        })
+    }
+
+    fn skill_folder(&self) -> PathBuf {
+        self.folder.clone()
+    }
+}
+
 /// The plan proposals in memory, like the file repository: replaced whole.
 #[derive(Default)]
 pub struct InMemoryProposalRepository {
@@ -854,18 +1150,42 @@ impl EventBusPort for RecordingEventBus {
     }
 }
 
-/// Filesystem where only the listed directories exist; every other operation
-/// succeeds without doing anything.
+/// Filesystem where only the listed directories exist; a file exists only
+/// once something wrote it, and every other operation succeeds without doing
+/// anything.
 #[derive(Default)]
 pub struct FakeFilesystem {
     directories: BTreeSet<PathBuf>,
+    files: Mutex<BTreeMap<PathBuf, Vec<u8>>>,
+    fail_writes: AtomicBool,
 }
 
 impl FakeFilesystem {
     pub fn with_directories(directories: impl IntoIterator<Item = impl Into<PathBuf>>) -> Self {
         Self {
             directories: directories.into_iter().map(Into::into).collect(),
+            ..Self::default()
         }
+    }
+
+    /// While `true`, `write_file_atomic` fails with an `Integration` error.
+    pub fn fail_writes(&self, fail: bool) {
+        self.fail_writes.store(fail, Ordering::SeqCst);
+    }
+
+    /// What was written at `path`, if anything.
+    pub fn file(&self, path: &Path) -> Option<Vec<u8>> {
+        lock(&self.files).get(path).cloned()
+    }
+
+    /// Puts `contents` at `path` as if someone else wrote it.
+    pub fn put(&self, path: impl Into<PathBuf>, contents: &[u8]) {
+        lock(&self.files).insert(path.into(), contents.to_vec());
+    }
+
+    /// Every path written, in order.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        lock(&self.files).keys().cloned().collect()
     }
 }
 
@@ -888,18 +1208,22 @@ impl FilesystemPort for FakeFilesystem {
 
     fn read_file(
         &self,
-        _path: &Path,
+        path: &Path,
         _correlation_id: &CorrelationId,
     ) -> Result<Option<Vec<u8>>, CortexError> {
-        Ok(None)
+        Ok(self.file(path))
     }
 
     fn write_file_atomic(
         &self,
-        _path: &Path,
-        _contents: &[u8],
-        _correlation_id: &CorrelationId,
+        path: &Path,
+        contents: &[u8],
+        correlation_id: &CorrelationId,
     ) -> Result<(), CortexError> {
+        if self.fail_writes.load(Ordering::SeqCst) {
+            return Err(write_failed(correlation_id));
+        }
+        self.put(path, contents);
         Ok(())
     }
 }
@@ -974,6 +1298,8 @@ pub enum FakeStart {
     /// The handshake never comes: `wait_ready` returns when the session is
     /// stopped or the timeout passes.
     Hang,
+    /// `wait_ready` panics, like an adapter with a bug, its process alive.
+    PanicDuringStartup,
 }
 
 /// How the turns of a fake that declares `turn_completion` end.
@@ -1139,6 +1465,21 @@ impl FakeRuntime {
             RuntimeCapabilities {
                 permission_prompts: true,
                 orchestrator_role: true,
+                ..Self::turn_capabilities(ProcessStrategy::Persistent)
+            },
+        )
+    }
+
+    /// A persistent fake like Claude Code (WIT-22): it takes skills, sends its
+    /// tool permission requests to the host and its sessions run the `cortex`
+    /// command of collaboration.
+    pub fn collaborating(runtime_id: &str) -> Self {
+        Self::declaring(
+            runtime_id,
+            RuntimeCapabilities {
+                skills: true,
+                cortex_cli: true,
+                permission_prompts: true,
                 ..Self::turn_capabilities(ProcessStrategy::Persistent)
             },
         )
@@ -1388,6 +1729,13 @@ struct FakeProcess {
     size: TerminalSize,
     resizes: usize,
     stops: usize,
+    /// `stop` and `abort` fail and the session lives on, like a process the
+    /// OS does not end.
+    failing_stops: bool,
+    /// A `wait_ready` that hangs was entered.
+    awaiting_ready: bool,
+    /// `stop` and `abort` panic, like an adapter with a bug.
+    panicking_stops: bool,
     /// The stops that were `abort`s (counted in `stops` too).
     aborts: usize,
     /// The model the next turns run on, once `set_model` set one.
@@ -1431,6 +1779,23 @@ impl FakeRuntimeSession {
     /// How the next turns of this session end.
     pub fn set_turns(&self, turns: FakeTurns) {
         *lock(&self.turns) = turns;
+    }
+
+    /// While `true`, `stop` and `abort` fail with `process.kill_failed` and
+    /// the session lives on.
+    pub fn fail_stops(&self, fail: bool) {
+        lock(&self.state).failing_stops = fail;
+    }
+
+    /// Whether the Core is waiting for a hanging handshake: it holds the
+    /// session's runtime by then.
+    pub fn is_awaiting_ready(&self) -> bool {
+        lock(&self.state).awaiting_ready
+    }
+
+    /// While `true`, `stop` and `abort` panic.
+    pub fn panic_on_stop(&self, panic: bool) {
+        lock(&self.state).panicking_stops = panic;
     }
 
     /// From now on `send` blocks `delay` before it echoes.
@@ -1536,6 +1901,11 @@ impl FakeRuntimeSession {
     /// Reports what the runtime is doing (ADR 0018), as an adapter would.
     pub fn emit_activity(&self, activity: RuntimeActivity) {
         self.report(RuntimeEvent::Activity(activity));
+    }
+
+    /// What the ending turn used, as an adapter that counts it reports.
+    pub fn emit_usage(&self, usage: crate::runtime::TurnUsage) {
+        self.report(RuntimeEvent::Usage(usage));
     }
 
     /// The turn is alive: a beat of a runtime that declares `heartbeat`.
@@ -1743,6 +2113,7 @@ impl RuntimeSession for FakeRuntimeSession {
             self.emit_terminal(TERMINAL_BANNER);
         }
         match self.start {
+            FakeStart::PanicDuringStartup => panic!("the fake runtime's startup panicked"),
             FakeStart::Ready | FakeStart::FailToLaunch => Ok(()),
             FakeStart::ExitAfterReady => {
                 self.end(crashed());
@@ -1755,7 +2126,8 @@ impl RuntimeSession for FakeRuntimeSession {
                 ))
             }
             FakeStart::Hang => {
-                let process = lock(&self.state);
+                let mut process = lock(&self.state);
+                process.awaiting_ready = true;
                 let (process, waited) = self
                     .changed
                     .wait_timeout_while(process, timeout, |process| process.ended.is_none())
@@ -1928,13 +2300,26 @@ impl RuntimeSession for FakeRuntimeSession {
     /// Ends the session: a persistent one's process exits with code 0; a
     /// per-turn one's running turn process is killed, and between turns there
     /// is nothing to end.
-    fn stop(&self, _correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
-        let turn_running = {
+    fn stop(&self, correlation_id: &CorrelationId) -> Result<Option<ProcessExit>, CortexError> {
+        let (turn_running, failing, panicking) = {
             let mut process = lock(&self.state);
             process.stops += 1;
-            process.turn.is_some()
+            (
+                process.turn.is_some(),
+                process.failing_stops,
+                process.panicking_stops,
+            )
         };
         thread::sleep(self.stop_delay);
+        assert!(!panicking, "the fake runtime's stop panicked");
+        if failing {
+            return Err(CortexError::new(
+                "process.kill_failed",
+                ErrorCategory::Integration,
+                "The fake process could not be ended",
+                correlation_id,
+            ));
+        }
         let exit = if !self.per_turn() {
             Some(ProcessExit {
                 state: ProcessState::Exited,
@@ -2333,6 +2718,135 @@ type Responder = Box<dyn FnMut(&CommandSpec) -> FakeAnswer + Send>;
 /// responder the test sets (by default, exit code 0 and no output). An
 /// install command is `<method kind>-installer` with the method's source as
 /// its argument, unless the tools are said to be missing.
+/// Graphify without a process (WIT-58): an update answers what the test set
+/// (by default 3 nodes and 2 edges), statuses stay in memory, and a held
+/// update waits for its cancel like a slow one.
+pub struct FakeCodeGraph {
+    updates: Mutex<Vec<PathBuf>>,
+    failure: Mutex<Option<&'static str>>,
+    hold: AtomicBool,
+    statuses: Mutex<BTreeMap<PathBuf, GraphStatus>>,
+    asks: Mutex<Vec<(PathBuf, GraphQuestion)>>,
+    /// While set, a question finds no graph (`graph.not_built`).
+    not_built: AtomicBool,
+}
+
+impl Default for FakeCodeGraph {
+    fn default() -> Self {
+        Self {
+            updates: Mutex::default(),
+            failure: Mutex::new(None),
+            hold: AtomicBool::new(false),
+            statuses: Mutex::default(),
+            asks: Mutex::default(),
+            not_built: AtomicBool::new(false),
+        }
+    }
+}
+
+impl FakeCodeGraph {
+    /// Updates fail with this code from now on; `None` lets them succeed.
+    pub fn fail_updates(&self, code: Option<&'static str>) {
+        *lock(&self.failure) = code;
+    }
+
+    pub fn set_not_built(&self, not_built: bool) {
+        self.not_built.store(not_built, Ordering::SeqCst);
+    }
+
+    pub fn hold_updates(&self, hold: bool) {
+        self.hold.store(hold, Ordering::SeqCst);
+    }
+
+    /// The project roots updated, in order.
+    pub fn updates(&self) -> Vec<PathBuf> {
+        lock(&self.updates).clone()
+    }
+
+    pub fn asks(&self) -> Vec<(PathBuf, GraphQuestion)> {
+        lock(&self.asks).clone()
+    }
+
+    pub fn set_status(&self, root: &Path, status: GraphStatus) {
+        lock(&self.statuses).insert(root.to_path_buf(), status);
+    }
+
+    pub fn status(&self, root: &Path) -> Option<GraphStatus> {
+        lock(&self.statuses).get(root).cloned()
+    }
+}
+
+impl CodeGraphPort for FakeCodeGraph {
+    fn probe(&self, _correlation_id: &CorrelationId) -> Result<String, CortexError> {
+        Ok("0.9.106".to_owned())
+    }
+
+    fn update(
+        &self,
+        root: &Path,
+        cancel: &AtomicBool,
+        correlation_id: &CorrelationId,
+    ) -> Result<GraphBuild, CortexError> {
+        lock(&self.updates).push(root.to_path_buf());
+        while self.hold.load(Ordering::SeqCst) {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(CortexError::new(
+                    "graph.cancelled",
+                    ErrorCategory::Integration,
+                    "cancelled",
+                    correlation_id,
+                ));
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        match *lock(&self.failure) {
+            Some(code) => Err(CortexError::new(
+                code,
+                ErrorCategory::Integration,
+                format!("the fake update failed with {code}"),
+                correlation_id,
+            )),
+            None => Ok(GraphBuild {
+                nodes: Some(3),
+                edges: Some(2),
+                ..GraphBuild::default()
+            }),
+        }
+    }
+
+    fn ask(
+        &self,
+        root: &Path,
+        question: &GraphQuestion,
+        _correlation_id: &CorrelationId,
+    ) -> Result<String, CortexError> {
+        lock(&self.asks).push((root.to_path_buf(), question.clone()));
+        if self.not_built.load(Ordering::SeqCst) {
+            return Err(CortexError::new(
+                "graph.not_built",
+                ErrorCategory::User,
+                "no graph",
+                _correlation_id,
+            ));
+        }
+        Ok(format!("NODE answer for {question:?}"))
+    }
+
+    fn read_status(&self, root: &Path) -> Option<GraphStatus> {
+        self.status(root)
+    }
+
+    fn write_status(
+        &self,
+        root: &Path,
+        status: &GraphStatus,
+        _correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.set_status(root, status.clone());
+        Ok(())
+    }
+}
+
 pub struct FakeCommands {
     runs: Mutex<Vec<CommandSpec>>,
     responder: Mutex<Responder>,
@@ -2433,6 +2947,7 @@ impl CommandPort for FakeCommands {
             args: vec![method.source()],
             environment: Vec::new(),
             timeout,
+            stdin: Vec::new(),
         })
     }
 }
@@ -2624,6 +3139,571 @@ impl ModelRouterPort for FakeRouter {
     }
 }
 
+// ------------------------------------------------- GitHub (session 06) --
+
+/// `GitHubLinkRepository` in memory.
+#[derive(Default)]
+pub struct InMemoryGitHubLinks {
+    links: Mutex<BTreeMap<String, crate::github::GitHubLink>>,
+}
+
+impl crate::github::GitHubLinkRepository for InMemoryGitHubLinks {
+    fn get(
+        &self,
+        project_id: &ProjectId,
+        _correlation_id: &CorrelationId,
+    ) -> Result<Option<crate::github::GitHubLink>, CortexError> {
+        Ok(lock(&self.links).get(project_id.as_str()).cloned())
+    }
+
+    fn set(
+        &self,
+        project_id: &ProjectId,
+        link: &crate::github::GitHubLink,
+        _correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        lock(&self.links).insert(project_id.as_str().to_owned(), link.clone());
+        Ok(())
+    }
+
+    fn remove(
+        &self,
+        project_id: &ProjectId,
+        _correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        lock(&self.links).remove(project_id.as_str());
+        Ok(())
+    }
+}
+
+/// `GitHubTokenStore` in memory. `refuse_saves` makes it behave as a system that cannot seal anything.
+#[derive(Default)]
+pub struct InMemoryGitHubTokens {
+    kept: Mutex<Option<crate::github::GitHubAuthorization>>,
+    refuse: AtomicBool,
+}
+
+impl InMemoryGitHubTokens {
+    pub fn refuse_saves(&self) {
+        self.refuse.store(true, Ordering::SeqCst);
+    }
+
+    /// What is kept now (a test reads it to see a rotation or a clear).
+    pub fn kept(&self) -> Option<crate::github::GitHubAuthorization> {
+        lock(&self.kept).clone()
+    }
+
+    /// Puts an authorization there as a previous run would have left it.
+    pub fn put(&self, authorization: crate::github::GitHubAuthorization) {
+        *lock(&self.kept) = Some(authorization);
+    }
+}
+
+impl crate::github::GitHubTokenStore for InMemoryGitHubTokens {
+    fn load(
+        &self,
+        _correlation_id: &CorrelationId,
+    ) -> Result<Option<crate::github::GitHubAuthorization>, CortexError> {
+        Ok(self.kept())
+    }
+
+    fn save(
+        &self,
+        authorization: &crate::github::GitHubAuthorization,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        if self.refuse.load(Ordering::SeqCst) {
+            return Err(crate::github::error(
+                crate::github::VAULT_UNAVAILABLE,
+                correlation_id,
+            ));
+        }
+        *lock(&self.kept) = Some(authorization.clone());
+        Ok(())
+    }
+
+    fn clear(&self, _correlation_id: &CorrelationId) -> Result<(), CortexError> {
+        *lock(&self.kept) = None;
+        Ok(())
+    }
+}
+
+/// What a `FakeGitHub` was asked, to see which token reached it and how often.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHubCall {
+    pub operation: &'static str,
+    /// The access (or refresh) token the call carried.
+    pub token: String,
+}
+
+/// A scripted GitHub: queues of answers for the device flow and the refresh, lists for the REST calls, and error
+/// codes to fail the next calls with.
+pub struct FakeGitHub {
+    state: Mutex<FakeGitHubState>,
+}
+
+struct FakeGitHubState {
+    device_error: Option<&'static str>,
+    polls: std::collections::VecDeque<Result<crate::github::PollOutcome, &'static str>>,
+    refreshes: std::collections::VecDeque<Result<crate::github::GitHubGrant, &'static str>>,
+    login: Result<String, &'static str>,
+    installations: Vec<crate::github::Installation>,
+    repositories: BTreeMap<u64, Vec<crate::github::RemoteRepository>>,
+    branches: BTreeMap<String, Vec<crate::github::RemoteBranch>>,
+    /// Fails the next REST calls, one code each.
+    failures: std::collections::VecDeque<&'static str>,
+    page_size: usize,
+    calls: Vec<GitHubCall>,
+    /// Runs when the login is asked (a test uses it to act "while the login is read").
+    on_login: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Default for FakeGitHub {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(FakeGitHubState {
+                device_error: None,
+                polls: std::collections::VecDeque::new(),
+                refreshes: std::collections::VecDeque::new(),
+                login: Ok("octocat".to_owned()),
+                installations: Vec::new(),
+                repositories: BTreeMap::new(),
+                branches: BTreeMap::new(),
+                failures: std::collections::VecDeque::new(),
+                page_size: crate::github::PAGE_SIZE,
+                calls: Vec::new(),
+                on_login: None,
+            }),
+        }
+    }
+}
+
+impl FakeGitHub {
+    pub fn grant(access: &str, refresh: Option<&str>) -> crate::github::GitHubGrant {
+        crate::github::GitHubGrant {
+            access_token: crate::secret::Secret::new(access),
+            refresh_token: refresh.map(crate::secret::Secret::new),
+            expires_in_secs: refresh.map(|_| 28_800),
+            refresh_expires_in_secs: refresh.map(|_| 15_897_600),
+        }
+    }
+
+    pub fn fail_device_code(&self, code: &'static str) {
+        lock(&self.state).device_error = Some(code);
+    }
+
+    pub fn push_poll(&self, answer: Result<crate::github::PollOutcome, &'static str>) {
+        lock(&self.state).polls.push_back(answer);
+    }
+
+    pub fn push_refresh(&self, answer: Result<crate::github::GitHubGrant, &'static str>) {
+        lock(&self.state).refreshes.push_back(answer);
+    }
+
+    pub fn set_login(&self, login: Result<&str, &'static str>) {
+        lock(&self.state).login = login.map(str::to_owned);
+    }
+
+    /// An installation of the App with `permissions` holding `repositories`.
+    pub fn add_installation(
+        &self,
+        id: u64,
+        permissions: &[(&str, &str)],
+        repositories: Vec<crate::github::RemoteRepository>,
+    ) {
+        let mut state = lock(&self.state);
+        state.installations.push(crate::github::Installation {
+            id,
+            permissions: permissions
+                .iter()
+                .map(|(name, level)| ((*name).to_owned(), (*level).to_owned()))
+                .collect(),
+        });
+        state.repositories.insert(id, repositories);
+    }
+
+    pub fn set_branches(&self, full_name: &str, branches: Vec<crate::github::RemoteBranch>) {
+        lock(&self.state)
+            .branches
+            .insert(full_name.to_owned(), branches);
+    }
+
+    /// The next REST call (not the device flow, not the refresh) fails with `code`.
+    pub fn fail_next(&self, code: &'static str) {
+        lock(&self.state).failures.push_back(code);
+    }
+
+    pub fn on_login(&self, action: impl Fn() + Send + Sync + 'static) {
+        lock(&self.state).on_login = Some(Arc::new(action));
+    }
+
+    pub fn set_page_size(&self, size: usize) {
+        lock(&self.state).page_size = size;
+    }
+
+    pub fn calls(&self) -> Vec<GitHubCall> {
+        lock(&self.state).calls.clone()
+    }
+
+    pub fn calls_of(&self, operation: &str) -> usize {
+        lock(&self.state)
+            .calls
+            .iter()
+            .filter(|call| call.operation == operation)
+            .count()
+    }
+
+    fn rest(
+        &self,
+        operation: &'static str,
+        token: &crate::secret::Secret,
+        correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        let mut state = lock(&self.state);
+        state.calls.push(GitHubCall {
+            operation,
+            token: token.expose().to_owned(),
+        });
+        match state.failures.pop_front() {
+            Some(code) => Err(crate::github::error(code, correlation_id)),
+            None => Ok(()),
+        }
+    }
+}
+
+fn fake_page<T: Clone>(items: &[T], page: usize, size: usize) -> crate::github::Page<T> {
+    let from = page.max(1).saturating_sub(1) * size;
+    crate::github::Page {
+        items: items.iter().skip(from).take(size).cloned().collect(),
+        has_next: items.len() > from + size,
+    }
+}
+
+impl crate::github::GitHubPort for FakeGitHub {
+    fn device_code(
+        &self,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::github::DeviceCode, CortexError> {
+        if let Some(code) = lock(&self.state).device_error {
+            return Err(crate::github::error(code, correlation_id));
+        }
+        Ok(crate::github::DeviceCode {
+            device_code: crate::secret::Secret::new("fake-device-code-0123456789"),
+            user_code: "WDJB-MJHT".to_owned(),
+            verification_uri: "https://github.com/login/device".to_owned(),
+            interval: Duration::from_secs(5),
+            expires_in: Duration::from_secs(900),
+        })
+    }
+
+    fn poll(
+        &self,
+        device_code: &crate::secret::Secret,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::github::PollOutcome, CortexError> {
+        let mut state = lock(&self.state);
+        state.calls.push(GitHubCall {
+            operation: "poll",
+            token: device_code.expose().to_owned(),
+        });
+        match state.polls.pop_front() {
+            Some(Ok(outcome)) => Ok(outcome),
+            Some(Err(code)) => Err(crate::github::error(code, correlation_id)),
+            None => Ok(crate::github::PollOutcome::Pending),
+        }
+    }
+
+    fn refresh(
+        &self,
+        refresh_token: &crate::secret::Secret,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::github::GitHubGrant, CortexError> {
+        let mut state = lock(&self.state);
+        state.calls.push(GitHubCall {
+            operation: "refresh",
+            token: refresh_token.expose().to_owned(),
+        });
+        match state.refreshes.pop_front() {
+            Some(Ok(grant)) => Ok(grant),
+            Some(Err(code)) => Err(crate::github::error(code, correlation_id)),
+            None => Err(crate::github::error(
+                crate::github::AUTHORIZATION_EXPIRED,
+                correlation_id,
+            )),
+        }
+    }
+
+    fn login(
+        &self,
+        access_token: &crate::secret::Secret,
+        correlation_id: &CorrelationId,
+    ) -> Result<String, CortexError> {
+        self.rest("login", access_token, correlation_id)?;
+        let action = lock(&self.state).on_login.clone();
+        if let Some(action) = action {
+            action();
+        }
+        lock(&self.state)
+            .login
+            .clone()
+            .map_err(|code| crate::github::error(code, correlation_id))
+    }
+
+    fn installations(
+        &self,
+        access_token: &crate::secret::Secret,
+        page: usize,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::github::Page<crate::github::Installation>, CortexError> {
+        self.rest("installations", access_token, correlation_id)?;
+        let state = lock(&self.state);
+        Ok(fake_page(&state.installations, page, state.page_size))
+    }
+
+    fn installation_repositories(
+        &self,
+        access_token: &crate::secret::Secret,
+        installation_id: u64,
+        page: usize,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::github::Page<crate::github::RemoteRepository>, CortexError> {
+        self.rest("installation_repositories", access_token, correlation_id)?;
+        let state = lock(&self.state);
+        let repositories = state
+            .repositories
+            .get(&installation_id)
+            .cloned()
+            .unwrap_or_default();
+        Ok(fake_page(&repositories, page, state.page_size))
+    }
+
+    fn branches(
+        &self,
+        access_token: &crate::secret::Secret,
+        full_name: &str,
+        page: usize,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::github::Page<crate::github::RemoteBranch>, CortexError> {
+        self.rest("branches", access_token, correlation_id)?;
+        let state = lock(&self.state);
+        match state.branches.get(full_name) {
+            Some(branches) => Ok(fake_page(branches, page, state.page_size)),
+            None => Err(crate::github::error(
+                crate::github::REPOSITORY_NOT_ACCESSIBLE,
+                correlation_id,
+            )),
+        }
+    }
+
+    fn branch(
+        &self,
+        access_token: &crate::secret::Secret,
+        full_name: &str,
+        branch: &str,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::github::RemoteBranch, CortexError> {
+        self.rest("branch", access_token, correlation_id)?;
+        let state = lock(&self.state);
+        match state.branches.get(full_name) {
+            None => Err(crate::github::error(
+                crate::github::REPOSITORY_NOT_ACCESSIBLE,
+                correlation_id,
+            )),
+            Some(branches) => branches
+                .iter()
+                .find(|candidate| candidate.name == branch)
+                .cloned()
+                .ok_or_else(|| {
+                    crate::github::error(crate::github::BRANCH_NOT_FOUND, correlation_id)
+                }),
+        }
+    }
+}
+
+/// What a `FakeLocalRepository` answers for one folder.
+#[derive(Default, Clone)]
+pub struct FakeRepo {
+    pub changes: crate::local_repository::RepositoryChanges,
+    pub history: Vec<crate::local_repository::CommitSummary>,
+    pub diffs: BTreeMap<String, crate::local_repository::FileDiff>,
+    pub remotes: Vec<crate::local_repository::LocalGitHubRemote>,
+    /// Every call fails with this `repository.*` code.
+    pub error: Option<&'static str>,
+}
+
+/// `LocalRepositoryPort` that answers what a test set for a folder, and `repository.not_a_repository` otherwise.
+#[derive(Default)]
+pub struct FakeLocalRepository {
+    repos: Mutex<Vec<(PathBuf, FakeRepo)>>,
+}
+
+impl FakeLocalRepository {
+    pub fn set(&self, root: impl Into<PathBuf>, repo: FakeRepo) {
+        let root = root.into();
+        let mut repos = lock(&self.repos);
+        repos.retain(|(stored, _)| *stored != root);
+        repos.push((root, repo));
+    }
+
+    fn of(&self, root: &Path, correlation_id: &CorrelationId) -> Result<FakeRepo, CortexError> {
+        let repo = lock(&self.repos)
+            .iter()
+            .find(|(stored, _)| stored == root)
+            .map(|(_, repo)| repo.clone());
+        match repo {
+            None => Err(crate::local_repository::error(
+                crate::local_repository::NOT_A_REPOSITORY,
+                correlation_id,
+            )),
+            Some(FakeRepo {
+                error: Some(code), ..
+            }) => Err(crate::local_repository::error(code, correlation_id)),
+            Some(repo) => Ok(repo),
+        }
+    }
+}
+
+impl crate::local_repository::LocalRepositoryPort for FakeLocalRepository {
+    fn changes(
+        &self,
+        root: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::local_repository::RepositoryChanges, CortexError> {
+        Ok(self.of(root, correlation_id)?.changes)
+    }
+
+    fn history(
+        &self,
+        root: &Path,
+        limit: usize,
+        correlation_id: &CorrelationId,
+    ) -> Result<Vec<crate::local_repository::CommitSummary>, CortexError> {
+        let mut history = self.of(root, correlation_id)?.history;
+        history.truncate(limit);
+        Ok(history)
+    }
+
+    fn diff(
+        &self,
+        root: &Path,
+        path: &str,
+        correlation_id: &CorrelationId,
+    ) -> Result<crate::local_repository::FileDiff, CortexError> {
+        let repo = self.of(root, correlation_id)?;
+        if repo.changes.file(path).is_none() {
+            return Err(crate::local_repository::error(
+                crate::local_repository::PATH_NOT_CHANGED,
+                correlation_id,
+            ));
+        }
+        Ok(repo
+            .diffs
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| crate::local_repository::FileDiff {
+                path: path.to_owned(),
+                lines: Vec::new(),
+                truncated: false,
+                binary: false,
+                secrets_masked: false,
+            }))
+    }
+
+    fn github_remotes(
+        &self,
+        root: &Path,
+        correlation_id: &CorrelationId,
+    ) -> Result<Vec<crate::local_repository::LocalGitHubRemote>, CortexError> {
+        Ok(self.of(root, correlation_id)?.remotes)
+    }
+}
+
+/// Snapshots kept in memory: `take` records the Project and the reason (or
+/// refuses, while `fail` is set), `list` answers them newest first and
+/// `restore` records the id it was asked for.
+#[derive(Default)]
+pub struct FakeSnapshots {
+    kept: Mutex<Vec<SnapshotInfo>>,
+    restored: Mutex<Vec<String>>,
+    fail: AtomicBool,
+}
+
+impl FakeSnapshots {
+    /// From now on `take` fails with `snapshot.too_large`.
+    pub fn fail_take(&self, fail: bool) {
+        self.fail.store(fail, Ordering::SeqCst);
+    }
+
+    /// Every snapshot taken, oldest first, as `(project, reason)`.
+    pub fn taken(&self) -> Vec<(ProjectId, SnapshotReason)> {
+        lock(&self.kept)
+            .iter()
+            .map(|info| (info.project_id.clone(), info.reason))
+            .collect()
+    }
+
+    /// The ids `restore` was asked for, in order.
+    pub fn restored(&self) -> Vec<String> {
+        lock(&self.restored).clone()
+    }
+}
+
+impl SnapshotPort for FakeSnapshots {
+    fn take(
+        &self,
+        project: &Project,
+        reason: SnapshotReason,
+        now: Timestamp,
+        correlation_id: &CorrelationId,
+    ) -> Result<SnapshotInfo, CortexError> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(CortexError::new(
+                "snapshot.too_large",
+                ErrorCategory::User,
+                "The folder is too large to snapshot",
+                correlation_id,
+            ));
+        }
+        let mut kept = lock(&self.kept);
+        let info = SnapshotInfo {
+            snapshot_id: format!("{}-{}", kept.len() + 1, reason.as_str()),
+            project_id: project.project_id().clone(),
+            taken_at: now,
+            reason,
+            files: 1,
+            bytes: 1,
+        };
+        kept.push(info.clone());
+        Ok(info)
+    }
+
+    fn list(
+        &self,
+        project_id: &ProjectId,
+        _correlation_id: &CorrelationId,
+    ) -> Result<Vec<SnapshotInfo>, CortexError> {
+        Ok(lock(&self.kept)
+            .iter()
+            .rev()
+            .filter(|info| &info.project_id == project_id)
+            .cloned()
+            .collect())
+    }
+
+    fn restore(
+        &self,
+        snapshot: &SnapshotInfo,
+        _project: &Project,
+        _correlation_id: &CorrelationId,
+    ) -> Result<RestoreReport, CortexError> {
+        lock(&self.restored).push(snapshot.snapshot_id.clone());
+        Ok(RestoreReport {
+            restored: snapshot.files,
+            ..RestoreReport::default()
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2640,5 +3720,47 @@ mod tests {
         assert_eq!(error.code(), expected.code());
         assert_eq!(error.message(), expected.message());
         assert_eq!(error.remediation(), expected.remediation());
+    }
+}
+
+/// A [`StoragePort`](crate::ports::StoragePort) kept in memory: records by key,
+/// each with the `schema_version` it was written with.
+#[derive(Default)]
+pub struct InMemoryStorage {
+    records: Mutex<BTreeMap<String, (u32, serde_json::Value)>>,
+}
+
+impl crate::ports::StoragePort for InMemoryStorage {
+    fn read_record(
+        &self,
+        key: &str,
+        schema_version: u32,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<serde_json::Value>, CortexError> {
+        let records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        match records.get(key) {
+            None => Ok(None),
+            Some((version, fields)) if *version == schema_version => Ok(Some(fields.clone())),
+            Some((version, _)) => Err(CortexError::new(
+                "storage.schema_mismatch",
+                ErrorCategory::Internal,
+                format!("record {key} has schema_version {version}, not {schema_version}"),
+                correlation_id,
+            )),
+        }
+    }
+
+    fn write_record(
+        &self,
+        key: &str,
+        schema_version: u32,
+        fields: &serde_json::Value,
+        _correlation_id: &CorrelationId,
+    ) -> Result<(), CortexError> {
+        self.records
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.to_owned(), (schema_version, fields.clone()));
+        Ok(())
     }
 }

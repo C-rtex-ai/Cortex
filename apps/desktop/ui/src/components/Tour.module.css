@@ -1,0 +1,305 @@
+/*
+ * The tour: one card over the real window and a frame on the element it explains. Flat, from the window's tokens:
+ * forest green for the frame and the action, greys for the rest. Motion is short and eased out, never springy.
+ */
+
+.root {
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  position: fixed;
+  inset: 0;
+  /* Under the dialogs (50), so the skip confirmation and the New agent dialog come over it. */
+  z-index: 45;
+  pointer-events: none;
+  color: var(--text);
+}
+
+/* Everything under the title bar (40px) is out of reach while the tour is open. */
+.blocker {
+  position: absolute;
+  inset: 40px 0 0;
+  pointer-events: auto;
+}
+
+.dim {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--bg) 70%, transparent);
+  animation: fade 160ms var(--ease) both;
+}
+
+/* The frame: its shadow dims the rest of the window, so the element shows through untouched. */
+.spotlight {
+  position: absolute;
+  border: 1px solid var(--primary);
+  box-shadow: 0 0 0 100vmax color-mix(in srgb, var(--bg) 70%, transparent);
+  transition:
+    top 240ms var(--ease),
+    left 240ms var(--ease),
+    width 240ms var(--ease),
+    height 240ms var(--ease);
+  animation: fade 160ms var(--ease) both;
+}
+
+/* One quiet pulse when the frame lands on a new element. */
+.ping {
+  position: absolute;
+  inset: -1px;
+  border: 1px solid var(--primary);
+  animation: ping 700ms 200ms var(--ease) both;
+}
+
+.card {
+  position: absolute;
+  margin: 0;
+  max-height: calc(100vh - 24px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  pointer-events: auto;
+  opacity: 0;
+  transition:
+    top 240ms var(--ease),
+    left 240ms var(--ease),
+    opacity 160ms var(--ease);
+}
+
+.root[data-ready] .card {
+  opacity: 1;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-disabled);
+}
+
+.mark {
+  width: 14px;
+  height: 14px;
+  color: var(--primary);
+}
+
+.kicker {
+  flex: 1;
+}
+
+.counter {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.track {
+  display: flex;
+  gap: 2px;
+  margin-top: calc(-1 * var(--space-2));
+}
+
+.segment {
+  flex: 1;
+  height: 2px;
+  background: var(--border);
+  transition: background-color 240ms var(--ease);
+}
+
+.segment[data-on] {
+  background: var(--primary);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  animation: enter 180ms var(--ease) both;
+}
+
+.body[data-phase="out"] {
+  animation: leave 120ms var(--ease) both;
+}
+
+.title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.titleIcon {
+  width: 16px;
+  height: 16px;
+  color: var(--primary);
+}
+
+.text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.agents {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent {
+  display: grid;
+  grid-template-columns: 20px 1fr;
+  grid-template-rows: auto auto;
+  column-gap: var(--space-3);
+  align-items: center;
+  width: 100%;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 120ms var(--ease),
+    background-color 120ms var(--ease);
+}
+
+.agent:hover:not(:disabled) {
+  border-color: var(--primary);
+  background: var(--elevated);
+}
+
+.agent:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.logo {
+  grid-row: span 2;
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  color: var(--text-secondary);
+}
+
+.agentName {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.agentState {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-disabled);
+}
+
+.agentState[data-ready] {
+  color: var(--healthy);
+}
+
+.problem {
+  margin: 0;
+  font-size: 11px;
+  color: var(--failure);
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.spacer {
+  flex: 1;
+}
+
+/* Out of the way on purpose: leaving early is offered, never pushed. */
+.skip {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-disabled);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.skip:hover {
+  color: var(--text-secondary);
+  text-decoration: underline;
+}
+
+.icon {
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background-color: currentColor;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+
+.foot .icon {
+  margin-left: 4px;
+}
+
+.foot .icon:only-child {
+  margin: 0;
+}
+
+.live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes leave {
+  to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes ping {
+  from {
+    opacity: 0.9;
+  }
+  to {
+    opacity: 0;
+    inset: -7px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root *,
+  .root *::before {
+    animation: none !important;
+    transition: none !important;
+  }
+}

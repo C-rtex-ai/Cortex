@@ -3,10 +3,10 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentState, OutputLineDto } from "../api/types";
 import { FakeCore, makeAgent } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { card, openChat, openPage, renderApp } from "./renderApp";
 
 function lines(...texts: string[]): OutputLineDto[] {
-  return texts.map((text, seq) => ({ seq, stream: "stdout", text }));
+  return texts.map((text, seq) => ({ seq, stream: "stdout", text, at: null }));
 }
 
 function miniTerminal(name: string) {
@@ -14,18 +14,17 @@ function miniTerminal(name: string) {
 }
 
 describe("Mini-terminal on the card front", () => {
-  it("shows the last 9 lines of the Agent output and the inert prompt", async () => {
+  // The card shows the agent's steps as a structured log (WIT-61): a run of stdout lines is one reply.
+  it("shows the Agent's reply as one step, with no shell prompt and nothing to type into", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
-    core.output.set(alpha.agent_id, lines(...Array.from({ length: 12 }, (_, index) => `line ${index}`)));
+    core.output.set(alpha.agent_id, lines("line 0", "line 1"));
     await renderApp(core);
 
     const terminal = miniTerminal("alpha");
-    expect(await terminal.findByText("line 11")).toBeInTheDocument();
-    for (let index = 3; index <= 11; index += 1) expect(terminal.getByText(`line ${index}`)).toBeInTheDocument();
-    for (let index = 0; index <= 2; index += 1) expect(terminal.queryByText(`line ${index}`)).toBeNull();
-    expect(terminal.getByText("$")).toBeInTheDocument();
-    // Input stays in the console: nothing in the card takes keystrokes.
+    expect(await terminal.findByText(/line 0\s+line 1/)).toBeInTheDocument();
+    expect(terminal.queryByText("$")).toBeNull();
+    expect(terminal.queryByText("Waiting for its first step")).toBeNull();
     expect(within(card("alpha")).queryByRole("textbox")).toBeNull();
   });
 
@@ -38,32 +37,32 @@ describe("Mini-terminal on the card front", () => {
     ["STOPPED", false],
     ["FAILED", false],
     ["CRASHED", false],
-  ])("a %s Agent shows the prompt and cursor=%s: only a live Agent has them", async (state, shown) => {
+  ])("a %s Agent without output says so=%s and never draws a prompt", async (state, shown) => {
     const core = new FakeCore({ agents: [makeAgent({ display_name: "alpha", state })] });
     await renderApp(core);
 
     const terminal = miniTerminal("alpha");
-    expect(terminal.queryByText("$") !== null).toBe(shown);
-    expect(within(card("alpha")).getByRole("log").querySelector("[aria-hidden]") !== null).toBe(shown);
+    await waitFor(() => expect(terminal.queryByText("Waiting for its first step") !== null).toBe(shown));
+    expect(terminal.queryByText("$")).toBeNull();
   });
 
-  it("draws the prompt when the Agent becomes live and takes it away when it stops", async () => {
+  it("waits for the first step once the Agent becomes live and stops saying it when it stops", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "CREATED" });
     const core = new FakeCore({ agents: [alpha] });
     await renderApp(core);
-    expect(miniTerminal("alpha").queryByText("$")).toBeNull();
+    expect(miniTerminal("alpha").queryByText("Waiting for its first step")).toBeNull();
 
     await act(async () => {
       core.transition(alpha.agent_id, "STARTING");
       core.transition(alpha.agent_id, "READY");
     });
-    expect(await miniTerminal("alpha").findByText("$")).toBeInTheDocument();
+    expect(await miniTerminal("alpha").findByText("Waiting for its first step")).toBeInTheDocument();
 
     await act(async () => {
       core.transition(alpha.agent_id, "STOPPING");
       core.transition(alpha.agent_id, "STOPPED");
     });
-    await waitFor(() => expect(miniTerminal("alpha").queryByText("$")).toBeNull());
+    await waitFor(() => expect(miniTerminal("alpha").queryByText("Waiting for its first step")).toBeNull());
   });
 
   it.each<AgentState>(["STARTING", "READY", "STOPPING"])("reads the output of a %s Agent", async (state) => {
@@ -115,33 +114,33 @@ describe("Mini-terminal on the card front", () => {
     expect(log.querySelector("img, b")).toBeNull();
   });
 
-  it("marks stderr apart from stdout", async () => {
+  it("shows stderr as an error step, apart from the reply", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
     core.output.set(alpha.agent_id, [
-      { seq: 0, stream: "stdout", text: "compiling" },
-      { seq: 1, stream: "stderr", text: "warning: unused variable" },
+      { seq: 0, stream: "stdout", text: "compiling", at: null },
+      { seq: 1, stream: "stderr", text: "warning: unused variable", at: null },
     ]);
     await renderApp(core);
 
     const terminal = miniTerminal("alpha");
     const warning = await terminal.findByText("warning: unused variable");
-    expect(warning.parentElement).toContainElement(terminal.getByText("stderr"));
-    expect(terminal.getByText("compiling").parentElement).not.toContainElement(terminal.getByText("stderr"));
+    expect(warning.parentElement).not.toContainElement(terminal.getByText("compiling"));
+    expect(warning.parentElement?.querySelector("svg")).not.toBeNull();
   });
 
-  it("shares the Agent's output with the console without repeating lines", async () => {
+  it("shares the Agent's output with its direct chat without repeating lines", async () => {
     const alpha = makeAgent({ display_name: "alpha", state: "READY" });
     const core = new FakeCore({ agents: [alpha] });
     core.output.set(alpha.agent_id, lines("one", "two"));
-    const { user } = await renderApp(core, { tab: "console" });
-    await user.click(card("alpha"));
+    const { user } = await renderApp(core);
+    await openChat(user, "alpha");
 
     const consoleLog = within(await screen.findByRole("log", { name: "Agent output" }));
-    expect(await consoleLog.findByText("two")).toBeInTheDocument();
-    expect(consoleLog.getAllByText("one")).toHaveLength(1);
-    expect(miniTerminal("alpha").getAllByText("one")).toHaveLength(1);
-    expect(miniTerminal("alpha").getAllByText("two")).toHaveLength(1);
+    // The chat draws the lines of one reply as one paragraph: each line is in it once.
+    expect((await consoleLog.findByText(/two/)).textContent).toBe("onetwo");
+    await openPage(user, "Agents");
+    expect(miniTerminal("alpha").getAllByText(/one\s+two/)).toHaveLength(1);
   });
 
   it("gives each card its own output", async () => {

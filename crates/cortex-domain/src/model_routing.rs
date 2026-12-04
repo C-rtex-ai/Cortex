@@ -2,6 +2,8 @@
 //! runs on, on a runtime that can switch models between turns
 //! ([`MODEL_SWITCHING`]). In order:
 //!
+//! 0. after a limit, the model the Task's fallback chose (WIT-58, ADR 0057):
+//!    the failed model never runs again in the Task, even one it names;
 //! 1. the model the Task names (`Task::model`), always;
 //! 2. with Automatic Decisions off, the Default Model of the settings;
 //! 3. with it on, what an earlier attempt of the same Task decided
@@ -61,6 +63,8 @@ pub enum ModelSource {
     Default,
     /// The router was asked and could not decide: the Default Model.
     Fallback,
+    /// An earlier attempt hit a limit on another model (WIT-58).
+    Failover,
 }
 
 impl ModelSource {
@@ -70,6 +74,7 @@ impl ModelSource {
             Self::Router => "router",
             Self::Default => "default",
             Self::Fallback => "fallback",
+            Self::Failover => "failover",
         }
     }
 
@@ -140,6 +145,8 @@ pub struct ModelDecision {
 
 /// What [`decide`] needs besides the router.
 pub struct ModelInputs<'a> {
+    /// The model a fallback chose after a limit, for this runtime.
+    pub failover: Option<&'a str>,
     /// The Task's own model, if it names one.
     pub task_model: Option<&'a str>,
     pub automatic: bool,
@@ -165,6 +172,9 @@ pub fn decide(inputs: ModelInputs<'_>, ask: impl FnOnce() -> RouterCall) -> Mode
         resolved: None,
         decided_at: inputs.now,
     };
+    if let Some(model) = inputs.failover {
+        return decision(model, ModelSource::Failover);
+    }
     if let Some(model) = inputs.task_model {
         return decision(model, ModelSource::Task);
     }
@@ -287,6 +297,7 @@ mod tests {
 
     fn inputs(automatic: bool) -> ModelInputs<'static> {
         ModelInputs {
+            failover: None,
             task_model: None,
             automatic,
             default_model: "sonnet",
@@ -359,6 +370,19 @@ mod tests {
             assert_eq!(decision.router_latency_ms, latency);
             assert_eq!(decision.router_answer, None);
         }
+    }
+
+    #[test]
+    fn a_failover_model_beats_the_task_model_and_asks_nothing() {
+        let failover = ModelInputs {
+            failover: Some("sonnet"),
+            task_model: Some("opus"),
+            ..inputs(true)
+        };
+        let decision = decide(failover, || panic!("the router is not asked"));
+        assert_eq!(decision.model, "sonnet");
+        assert_eq!(decision.source, ModelSource::Failover);
+        assert!(!decision.source.is_automatic());
     }
 
     #[test]

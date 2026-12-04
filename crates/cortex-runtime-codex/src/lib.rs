@@ -92,10 +92,10 @@ use cortex_domain::process::{
     EnvVar, OutputStream, ProcessExit, ProcessIo, ProcessOwner, ProcessSpec,
 };
 use cortex_domain::runtime::{
-    AgentRuntime, HealthReport, ModelOptions, ModelSupport, ORCHESTRATOR_ROLE, ProcessStrategy,
-    RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
-    RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome,
-    capability_missing, turn_in_progress,
+    AgentRuntime, HealthReport, ModelListing, ModelOptions, ModelSupport, ORCHESTRATOR_ROLE,
+    ProcessStrategy, RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink,
+    RuntimeIdentity, RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind,
+    TurnOutcome, capability_missing, turn_in_progress, yolo_requested,
 };
 use cortex_domain::setup::{
     CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
@@ -103,7 +103,7 @@ use cortex_domain::setup::{
 };
 use cortex_domain::skill::{SkillRef, skill_index};
 use cortex_domain::terminal_session::{TerminalCli, start_terminal_session};
-use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolKind};
+use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolDetail, ToolKind};
 use serde_json::Value;
 
 pub const RUNTIME_ID: &str = "codex";
@@ -286,8 +286,11 @@ impl AgentRuntime for CodexRuntime {
                 "A model name Codex accepts for your account; leave it out for Codex's default"
                     .to_owned(),
             ),
-            // Codex's CLI has no command that lists its models, so only the default is offered.
-            options: ModelOptions::None,
+            // `codex debug models` prints the account's catalog; Codex's own picker lists the models marked "list".
+            options: ModelOptions::Listed(ModelListing {
+                args: &["debug", "models"],
+                read: read_models,
+            }),
         }
     }
 
@@ -387,6 +390,10 @@ impl CodexRuntime {
         let mut args = vec![NO_DAEMON_FLAG.to_owned()];
         args.extend(model_arguments(&request.config, correlation_id)?);
         args.extend(skill_arguments(&request.skills));
+        // A terminal asks the person itself: YOLO starts it without the questions.
+        if yolo_requested(&request.environment) {
+            args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
+        }
         let executable = self.resolve_executable(correlation_id)?;
         start_terminal_session(
             self.processes.as_ref(),
@@ -487,6 +494,20 @@ fn locate(locator: &dyn ExecutableLocator) -> Option<PathBuf> {
 /// its last line is `Not logged in` (other failures also exit 1). The line
 /// that names the method may hold a masked key: only the exit code and that
 /// one fixed line are read.
+/// The models Codex's picker lists (`visibility` "list") out of its catalog; a catalog that does not parse lists none.
+fn read_models(outcome: &CommandOutcome) -> Vec<String> {
+    let Ok(catalog) = serde_json::from_str::<Value>(&outcome.stdout) else {
+        return Vec::new();
+    };
+    catalog["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|model| model["visibility"] == "list")
+        .filter_map(|model| model["slug"].as_str().map(str::to_owned))
+        .collect()
+}
+
 fn read_sign_in(outcome: &CommandOutcome) -> SignIn {
     match outcome.exit_code {
         Some(0) => SignIn::SignedIn,
@@ -518,10 +539,16 @@ enum Translated {
     Tool {
         call_id: String,
         tool: ToolKind,
+        /// What the item says it acts on.
+        detail: ToolDetail,
         /// `Some(succeeded)` once the call ended (`item.completed`) and the
         /// item says how.
         finished: Option<bool>,
+        /// The output a command printed, once it ended.
+        output: Option<String>,
     },
+    /// A `reasoning` item with text: Codex's own summary of its thinking.
+    Reasoning(String),
     /// A `todo_list` item: the plan as Codex last wrote it.
     Plan(Vec<PlanStepStatus>),
     TurnCompleted,
@@ -562,6 +589,9 @@ fn translate(line: &str) -> Translated {
                         .unwrap_or("unknown error")
                         .to_owned(),
                 ),
+                (Some("reasoning"), Some(text)) if completed && !text.trim().is_empty() => {
+                    Translated::Reasoning(text.trim().to_owned())
+                }
                 (Some("todo_list"), _) => plan_item(item),
                 _ => tool_item(item, completed),
             }
@@ -598,6 +628,7 @@ fn plan_item(item: &Value) -> Translated {
 /// A tool call item: a command, a file change, a web search or an MCP call.
 /// Reasoning, messages and anything this adapter does not know report nothing.
 fn tool_item(item: &Value, completed: bool) -> Translated {
+    let mut detail = ToolDetail::default();
     let (tool, outcome) = match item["type"].as_str() {
         Some("command_execution") => (
             ToolKind::Execute {
@@ -605,18 +636,44 @@ fn tool_item(item: &Value, completed: bool) -> Translated {
             },
             command_outcome(item),
         ),
-        Some("file_change") => (ToolKind::Edit, status_outcome(item)),
+        Some("file_change") => {
+            let paths: Vec<_> = item["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|change| change["path"].as_str())
+                .collect();
+            detail.target = (!paths.is_empty()).then(|| paths.join(", "));
+            (ToolKind::Edit, status_outcome(item))
+        }
         // A search has no status: how it ended is not said.
-        Some("web_search") => (ToolKind::Fetch, None),
-        Some("mcp_tool_call") => (ToolKind::Other, status_outcome(item)),
+        Some("web_search") => {
+            detail.target = item["query"].as_str().map(str::to_owned);
+            (ToolKind::Fetch, None)
+        }
+        Some("mcp_tool_call") => {
+            detail.name = match (item["server"].as_str(), item["tool"].as_str()) {
+                (Some(server), Some(tool)) => Some(format!("{server}/{tool}")),
+                (None, Some(tool)) => Some(tool.to_owned()),
+                _ => None,
+            };
+            (ToolKind::Other, status_outcome(item))
+        }
         _ => return Translated::Nothing,
     };
+    let finished = outcome.filter(|_| completed);
+    let output = finished
+        .and(item["aggregated_output"].as_str())
+        .filter(|output| !output.trim().is_empty())
+        .map(str::to_owned);
     item["id"]
         .as_str()
         .map_or(Translated::Nothing, |call_id| Translated::Tool {
             call_id: call_id.to_owned(),
             tool,
-            finished: outcome.filter(|_| completed),
+            detail,
+            finished,
+            output,
         })
 }
 
@@ -805,7 +862,9 @@ impl Run {
         &mut self,
         call_id: String,
         tool: ToolKind,
+        detail: ToolDetail,
         finished: Option<bool>,
+        output: Option<String>,
     ) -> Vec<RuntimeActivity> {
         let mut activities = Vec::new();
         let known = self.started_calls.contains(&call_id);
@@ -817,10 +876,15 @@ impl Run {
             activities.push(RuntimeActivity::ToolStarted {
                 call_id: call_id.clone(),
                 tool,
+                detail,
             });
         }
         if let Some(succeeded) = finished {
-            activities.push(RuntimeActivity::ToolFinished { call_id, succeeded });
+            activities.push(RuntimeActivity::ToolFinished {
+                call_id,
+                succeeded,
+                output,
+            });
         }
         activities
     }
@@ -1019,8 +1083,13 @@ impl Shared {
                 Translated::Tool {
                     call_id,
                     tool,
+                    detail,
                     finished,
-                } => activities = run.tool_activity(call_id, tool, finished),
+                    output,
+                } => activities = run.tool_activity(call_id, tool, detail, finished, output),
+                Translated::Reasoning(text) => {
+                    activities.push(RuntimeActivity::Reasoning { text });
+                }
                 Translated::Plan(steps) => {
                     activities.push(RuntimeActivity::PlanUpdated { steps });
                 }

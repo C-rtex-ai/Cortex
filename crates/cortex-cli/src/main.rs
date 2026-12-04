@@ -1,4 +1,4 @@
-//! The `cortex` command (WIT-22, ADR 0035). See [`cortex_cli`].
+//! The `cortex` command (WIT-22, ADR 0037). See [`cortex_cli`].
 
 use std::io::Write;
 use std::process::ExitCode;

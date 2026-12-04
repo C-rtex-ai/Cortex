@@ -1,19 +1,24 @@
 [workspace]
 resolver = "3"
+exclude = ["mycortex/src-tauri"]
 members = [
     "crates/cortex-domain",
     "crates/cortex-application",
     "crates/cortex-infrastructure",
     "crates/cortex-bootstrap",
     "crates/cortex-mcp",
+    "crates/cortex-cli",
     "crates/cortex-runtime-claude-code",
     "crates/cortex-runtime-codex",
     "crates/cortex-runtime-opencode",
+    "crates/cortex-runtime-kilo",
+    "crates/cortex-runtime-cursor",
+    "crates/cortex-runtime-antigravity",
     "apps/desktop/src-tauri",
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "1.5.0"
 edition = "2024"
 rust-version = "1.89"
 license = "UNLICENSED"
@@ -27,12 +32,17 @@ cortex-bootstrap = { path = "crates/cortex-bootstrap" }
 cortex-mcp = { path = "crates/cortex-mcp" }
 cortex-runtime-claude-code = { path = "crates/cortex-runtime-claude-code" }
 cortex-runtime-codex = { path = "crates/cortex-runtime-codex" }
+cortex-runtime-kilo = { path = "crates/cortex-runtime-kilo" }
+cortex-runtime-cursor = { path = "crates/cortex-runtime-cursor" }
+cortex-runtime-antigravity = { path = "crates/cortex-runtime-antigravity" }
 cortex-runtime-opencode = { path = "crates/cortex-runtime-opencode" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_path_to_error = "0.1"
 sha2 = "0.10"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 uuid = { version = "1", features = ["v4", "v7"] }
+windows = { version = "0.61", features = ["Foundation", "Media_SpeechRecognition"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -46,7 +56,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 tempfile = "3"
+ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
+native-tls = "0.2"

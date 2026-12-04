@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentDto, RuntimeDto } from "../api/types";
 import { FakeCore, deferred, errorDto, makeAgent, makeProject } from "./fakeCore";
-import { card, renderApp } from "./renderApp";
+import { card, renderApp, showDetails } from "./renderApp";
 
 type User = Awaited<ReturnType<typeof renderApp>>["user"];
 
@@ -22,22 +22,21 @@ const OPENCODE: RuntimeDto = {
   capabilities: ["interactive_terminal", "streaming"],
   health: "unavailable",
 };
-/** A runtime that declares no interactive terminal, which the dialog must not offer Terminal mode for. */
-const PLAIN: RuntimeDto = {
-  runtime_id: "plain",
-  display_name: "Plain CLI",
-  model_hint: null,
-  capabilities: ["streaming", "turn_completion"],
-  health: "available",
-};
 
 async function openDialog(user: User) {
   await user.click(screen.getAllByRole("button", { name: "New agent" })[0]);
   return screen.getByRole("dialog", { name: "Add agent" });
 }
 
+/** The Model is under "Advanced options", closed until someone opens it. */
+async function openAdvanced(user: User, dialog: HTMLElement) {
+  const toggle = within(dialog).getByRole("button", { name: "Advanced options" });
+  if (toggle.getAttribute("aria-expanded") === "false") await user.click(toggle);
+}
+
 /** The Model choice is usable once the runtime's names have arrived; then the one given is picked. */
 async function chooseModel(user: User, dialog: HTMLElement, name: string) {
+  await openAdvanced(user, dialog);
   const model = within(dialog).getByRole("combobox", { name: "Model" });
   await waitFor(() => expect(model).toBeEnabled());
   await user.selectOptions(model, name);
@@ -48,7 +47,7 @@ function methods(core: FakeCore) {
 }
 
 describe("Add agent dialog", () => {
-  it("opens on the name, with the runtime and interaction choices and an optional model", async () => {
+  it("opens on the name, with the runtime choice and an optional model, and no interaction mode to pick", async () => {
     const core = new FakeCore({ projects: [], agents: [] });
     const { user } = await renderApp(core);
     const dialog = await openDialog(user);
@@ -58,26 +57,69 @@ describe("Add agent dialog", () => {
     const runtime = within(dialog).getByRole("combobox", { name: "Runtime" });
     expect(runtime).toHaveValue("claude-code");
     expect(within(runtime).getAllByRole("option").map((option) => option.textContent)).toEqual(["Claude Code"]);
-    // Claude Code's aliases are the model choices, and Default leaves the choice to the CLI.
+    // A first agent needs a name, a folder and a runtime: the Model waits behind Advanced options. There is no
+    // interaction mode to choose: new agents are structured.
+    expect(within(dialog).getByRole("button", { name: "Advanced options" })).toHaveAttribute("aria-expanded", "false");
+    expect(within(dialog).queryByRole("combobox", { name: "Interaction" })).toBeNull();
+    expect(within(dialog).queryByRole("combobox", { name: "Model" })).toBeNull();
+    expect(within(dialog).getAllByRole("combobox")).toHaveLength(1);
+    await openAdvanced(user, dialog);
+    // Claude Code's aliases are the model choices, each shown with the model it runs now; Default leaves the choice to
+    // the CLI, and Other… takes a name typed by hand.
     const model = within(dialog).getByRole("combobox", { name: "Model" });
     await waitFor(() => expect(model).toBeEnabled());
     expect(within(model).getAllByRole("option").map((option) => option.textContent)).toEqual([
       "Default",
-      "sonnet",
-      "opus",
-      "haiku",
+      "sonnet → Sonnet 5.5",
+      "opus → Opus 5.5",
+      "haiku → Haiku 5.5",
+      "fable → Fable 5.2",
+      "Other…",
     ]);
     expect(model).toHaveValue("");
     expect(within(dialog).getByText("Model name or alias passed to Claude Code, e.g. sonnet")).toBeInTheDocument();
-    // With no Project yet there is no Project select: the runtime and the interaction are the choices.
-    const interaction = within(dialog).getByRole("combobox", { name: "Interaction" });
-    expect(interaction).toHaveValue("terminal");
-    expect(within(interaction).getAllByRole("option").map((option) => option.textContent)).toEqual([
-      "Structured",
-      "Terminal",
+    // With no Project yet there is no Project select: the runtime and the model are the choices.
+    expect(within(dialog).queryByRole("combobox", { name: "Interaction" })).toBeNull();
+    expect(within(dialog).queryByText(/terminal/i)).toBeNull();
+    expect(within(dialog).getAllByRole("combobox")).toHaveLength(2);
+  });
+
+  it("says what the closed Advanced options are set to, and keeps what was chosen in them when they are closed", async () => {
+    const core = new FakeCore({ projects: [makeProject({ project_id: "p1" })], agents: [] });
+    const { user } = await renderApp(core);
+    const dialog = await openDialog(user);
+
+    expect(within(dialog).getByText("Default model")).toBeInTheDocument();
+    await chooseModel(user, dialog, "opus");
+    // Open: the fields speak for themselves, so the summary is not repeated.
+    expect(within(dialog).queryByText("opus", { selector: "span" })).toBeNull();
+
+    await user.click(within(dialog).getByRole("button", { name: "Advanced options" }));
+    expect(within(dialog).getByRole("button", { name: "Advanced options" })).toHaveAttribute("aria-expanded", "false");
+    expect(within(dialog).getByText("opus", { selector: "span" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("combobox", { name: "Model" })).toBeNull();
+
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "kept");
+    await user.click(within(dialog).getByRole("button", { name: "Create agent" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(core.callsTo("createAgent")).toEqual([
+      [{ display_name: "kept", project_id: "p1", runtime_id: "claude-code", config: { model: "opus" }, interaction: "structured" }],
     ]);
-    expect(within(dialog).getByText(/^The runtime's own terminal in the agent's card/)).toBeInTheDocument();
-    expect(within(dialog).getAllByRole("combobox")).toHaveLength(3);
+  });
+
+  it("creates a first agent without ever opening Advanced options, with the defaults it names", async () => {
+    const core = new FakeCore({ projects: [makeProject({ project_id: "p1" })], agents: [] });
+    const { user } = await renderApp(core);
+    const dialog = await openDialog(user);
+
+    expect(within(dialog).getByRole("button", { name: "Advanced options" })).toHaveAttribute("aria-expanded", "false");
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "first");
+    await user.click(within(dialog).getByRole("button", { name: "Create agent" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(core.callsTo("createAgent")).toEqual([
+      [{ display_name: "first", project_id: "p1", runtime_id: "claude-code", config: {}, interaction: "structured" }],
+    ]);
   });
 
   it("lists every runtime the Core reports and creates the Agent on the one chosen", async () => {
@@ -93,22 +135,23 @@ describe("Add agent dialog", () => {
       "OpenCode (unavailable)",
     ]);
     await user.selectOptions(runtime, "codex");
-    // Codex's CLI cannot list its models: only the default is offered, and the dialog says so.
+    await openAdvanced(user, dialog);
+    // Codex lists no models here (the fake's list is empty): only the default and a typed name are offered, and the
+    // dialog says so.
     await waitFor(() =>
       expect(within(dialog).getByText("This runtime offers no model list here: its default is used.")).toBeInTheDocument(),
     );
     expect(within(within(dialog).getByRole("combobox", { name: "Model" })).getAllByRole("option").map((option) => option.textContent)).toEqual([
       "Default",
+      "Other…",
     ]);
-    // Codex declares an interactive terminal, so the Terminal mode is offered for it.
-    expect(within(dialog).getByRole("option", { name: "Terminal" })).toBeEnabled();
 
     await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "reviewer");
     await user.click(within(dialog).getByRole("button", { name: "Create agent" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(core.callsTo("createAgent")).toEqual([
-      [{ display_name: "reviewer", project_id: "p1", runtime_id: "codex", config: {}, interaction: "terminal" }],
+      [{ display_name: "reviewer", project_id: "p1", runtime_id: "codex", config: {}, interaction: "structured" }],
     ]);
   });
 
@@ -123,57 +166,6 @@ describe("Add agent dialog", () => {
     expect(
       within(dialog).getByText("Not available now: the agent is created, but starting it fails with the reason on its card."),
     ).toBeInTheDocument();
-  });
-
-  it("drops Terminal mode when the runtime chosen has no interactive terminal", async () => {
-    const core = new FakeCore({ projects: [makeProject({ project_id: "p1" })], agents: [] });
-    core.runtimes = [...core.runtimes, PLAIN];
-    const { user } = await renderApp(core);
-    const dialog = await openDialog(user);
-
-    await user.selectOptions(within(dialog).getByRole("combobox", { name: "Interaction" }), "Terminal");
-    await user.selectOptions(within(dialog).getByRole("combobox", { name: "Runtime" }), "plain");
-
-    expect(within(dialog).getByRole("combobox", { name: "Interaction" })).toHaveValue("structured");
-    expect(within(dialog).getByRole("option", { name: "Terminal" })).toBeDisabled();
-  });
-
-  it("keeps Terminal mode when the runtime chosen has an interactive terminal too", async () => {
-    const core = new FakeCore({ projects: [makeProject({ project_id: "p1" })], agents: [] });
-    core.runtimes = [...core.runtimes, CODEX, OPENCODE];
-    const { user } = await renderApp(core);
-    const dialog = await openDialog(user);
-
-    await user.selectOptions(within(dialog).getByRole("combobox", { name: "Interaction" }), "Terminal");
-    for (const runtime of ["codex", "opencode"]) {
-      await user.selectOptions(within(dialog).getByRole("combobox", { name: "Runtime" }), runtime);
-      expect(within(dialog).getByRole("combobox", { name: "Interaction" })).toHaveValue("terminal");
-    }
-    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "tui");
-    await user.click(within(dialog).getByRole("button", { name: "Create agent" }));
-
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(core.callsTo("createAgent")).toEqual([
-      [{ display_name: "tui", project_id: "p1", runtime_id: "opencode", config: {}, interaction: "terminal" }],
-    ]);
-  });
-
-  it("creates a terminal-mode Agent when Terminal is chosen, and says what that means", async () => {
-    const core = new FakeCore({ projects: [makeProject({ project_id: "p1" })], agents: [] });
-    const { user } = await renderApp(core);
-    const dialog = await openDialog(user);
-
-    await user.selectOptions(within(dialog).getByRole("combobox", { name: "Interaction" }), "Terminal");
-    expect(within(dialog).getByText(/^The runtime's own terminal in the agent's card/)).toBeInTheDocument();
-    expect(within(dialog).queryByText(/^A console in the right panel/)).toBeNull();
-    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "shell");
-    await user.click(within(dialog).getByRole("button", { name: "Create agent" }));
-
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(core.callsTo("createAgent")).toEqual([
-      [{ display_name: "shell", project_id: "p1", runtime_id: "claude-code", config: {}, interaction: "terminal" }],
-    ]);
-    expect(core.agents[0].interaction).toBe("terminal");
   });
 
   it("asks for the required fields instead of calling the Core", async () => {
@@ -219,12 +211,10 @@ describe("Add agent dialog", () => {
     expect(methods(core)).toEqual(["createProject", "createAgent"]);
     expect(core.callsTo("createProject")).toEqual([[{ name: "Cortex", root_path: "C:\\work\\cortex" }]]);
     expect(core.callsTo("createAgent")).toEqual([
-      [{ display_name: "planner", project_id: "project-new-1", runtime_id: "claude-code", config: { model: "sonnet" }, interaction: "terminal" }],
+      [{ display_name: "planner", project_id: "project-new-1", runtime_id: "claude-code", config: { model: "sonnet" }, interaction: "structured" }],
     ]);
     expect(within(card("planner")).getByRole("img", { name: "CREATED" })).toBeInTheDocument();
     expect(card("planner")).toHaveAttribute("aria-current", "true");
-    // The Orchestrator sends to the project of the selected Agent.
-    expect(screen.getByText("context: project Cortex")).toBeInTheDocument();
     expect(screen.getByText("1 agent")).toBeInTheDocument();
   });
 
@@ -247,7 +237,7 @@ describe("Add agent dialog", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(methods(core)).toEqual(["createAgent"]);
     expect(core.callsTo("createAgent")).toEqual([
-      [{ display_name: "planner", project_id: "p1", runtime_id: "claude-code", config: {}, interaction: "terminal" }],
+      [{ display_name: "planner", project_id: "p1", runtime_id: "claude-code", config: {}, interaction: "structured" }],
     ]);
   });
 
@@ -287,6 +277,9 @@ describe("Add agent dialog", () => {
     const notice = await within(dialog).findByRole("alert");
     expect(notice).toHaveTextContent("The name is not allowed");
     expect(notice).toHaveTextContent("Use letters and digits.");
+    expect(notice).not.toHaveTextContent("agent.invalid");
+    expect(notice).not.toHaveTextContent("corr-9");
+    await showDetails(user, notice);
     expect(notice).toHaveTextContent("agent.invalid");
     expect(notice).toHaveTextContent("corr-9");
     expect(within(dialog).getByRole("textbox", { name: "Name" })).toHaveValue("bad name!");
@@ -301,7 +294,7 @@ describe("Add agent dialog", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(core.callsTo("createProject")).toHaveLength(1);
     expect(core.callsTo("createAgent")).toEqual([
-      [{ display_name: "good", project_id: "project-new-1", runtime_id: "claude-code", config: { model: "opus" }, interaction: "terminal" }],
+      [{ display_name: "good", project_id: "project-new-1", runtime_id: "claude-code", config: { model: "opus" }, interaction: "structured" }],
     ]);
   });
 
@@ -355,7 +348,7 @@ describe("Add agent dialog", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(core.callsTo("listRuntimeModels")).toContainEqual(["opencode"]);
     expect(core.callsTo("createAgent")).toEqual([
-      [{ display_name: "reviewer", project_id: "p1", runtime_id: "opencode", config: { model: "opencode/big-pickle" }, interaction: "terminal" }],
+      [{ display_name: "reviewer", project_id: "p1", runtime_id: "opencode", config: { model: "opencode/big-pickle" }, interaction: "structured" }],
     ]);
   });
 
@@ -367,12 +360,30 @@ describe("Add agent dialog", () => {
     const { user } = await renderApp(core);
     const dialog = await openDialog(user);
 
+    await openAdvanced(user, dialog);
     expect(
       await within(dialog).findByText("Could not list the models of Claude Code: its command failed"),
     ).toBeInTheDocument();
     const model = within(dialog).getByRole("combobox", { name: "Model" });
-    expect(within(model).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default"]);
+    expect(within(model).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default", "Other…"]);
     expect(model).toHaveValue("");
+  });
+
+  it("takes a model typed under Other, and creates the Agent with the name it is corrected to", async () => {
+    const core = new FakeCore({ projects: [makeProject({ project_id: "p1" })], agents: [] });
+    const { user } = await renderApp(core);
+    const dialog = await openDialog(user);
+
+    await chooseModel(user, dialog, "Other…");
+    await user.type(within(dialog).getByRole("textbox", { name: "Model name" }), "fale 5 1");
+    expect(within(dialog).getByText("Used as claude-fable-5-1")).toBeInTheDocument();
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "writer");
+    await user.click(within(dialog).getByRole("button", { name: "Create agent" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(core.callsTo("createAgent")).toEqual([
+      [{ display_name: "writer", project_id: "p1", runtime_id: "claude-code", config: { model: "claude-fable-5-1" }, interaction: "structured" }],
+    ]);
   });
 
   it("keeps Tab inside the dialog", async () => {

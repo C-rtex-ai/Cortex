@@ -1,278 +1,438 @@
-import { useEffect, useId } from "react";
+import { ChevronRight, FileText, Plus, SlidersHorizontal, Trash2, TriangleAlert } from "lucide-react";
+import { useEffect, useId, useState, type MouseEvent } from "react";
 
-import type { AgentDto, BehaviourDto, EffectiveSettingDto, ProjectDto } from "../api/types";
+import { toErrorDto } from "../api/errors";
+import type { BehaviourDto, ErrorDto, InstructionDto, SettingDto } from "../api/types";
+import { RUNTIME_LOGOS } from "../runtimeLogos";
 import { useAgents } from "../state/AgentsProvider";
 import { useBehaviours } from "../state/BehavioursProvider";
-import { shortId } from "./AgentCard";
+import { useProjects } from "../state/ProjectsProvider";
+import { Button } from "./Button";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { ContextMenu, useContextMenu } from "./ContextMenu";
 import { ErrorNotice } from "./ErrorNotice";
-import { InvalidEntries, policyFile, policyScopeLabel } from "./HooksView";
-import styles from "./PolicyView.module.css";
+import { InvalidEntries, policyScopeLabel } from "./policyParts";
+import { Switch } from "./Switch";
+import styles from "./BehavioursView.module.css";
 
-/** Where an effective value comes from: Cortex's default, or the level and the behaviour that set it. */
-function sourceLabel(setting: EffectiveSettingDto): string {
-  return setting.behavior === null ? setting.level : `${setting.level} · ${setting.behavior}`;
+/** A setting of a behaviour in a few plain words. */
+function settingText({ field, value }: SettingDto): string {
+  switch (field) {
+    case "retry.max_retries":
+      return `Retry ${value}×`;
+    case "retry.backoff_ms":
+      return `Wait ${value} between tries`;
+    case "retry.max_backoff_ms":
+      return `Wait at most ${value}`;
+    case "retry.retry_on":
+      return `Retry when ${value}`;
+    case "review.required":
+      return value === "yes" ? "Review required" : "No review";
+    case "review.task_types":
+      return `Review ${value}`;
+    case "review.reviewers":
+      return `${value} reviewers`;
+    case "idle.release_after_secs":
+      return `Release idle agents after ${value}`;
+    default:
+      return `${field.replace(/^routing\./, "Routing ")}: ${value}`;
+  }
 }
 
-function agentLabel(agent: AgentDto): string {
-  return `${agent.display_name} (${shortId(agent.agent_id)})`;
+/** The CLI whose file it is, for its logo. */
+function runtimeOf(file: InstructionDto): string {
+  return file.format.startsWith("claude") ? "claude-code" : "codex";
 }
 
-function BehaviourRow({
-  behaviour,
-  projects,
-  agents,
-}: {
-  behaviour: BehaviourDto;
-  projects: ProjectDto[];
-  agents: AgentDto[];
-}) {
-  const scope = policyScopeLabel(behaviour.scope, projects, agents);
+function sizeText(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`;
+}
+
+function InstructionRow({ file, busy, onSwitch }: { file: InstructionDto; busy: boolean; onSwitch: (include: boolean) => void }) {
+  const [open, setOpen] = useState(false);
+  const logo = RUNTIME_LOGOS[runtimeOf(file)];
+  const unavailable = file.state === "unavailable";
   return (
-    <div role="row" className={`${styles.row} ${styles.behaviourCols} ${styles.data} ${styles.wrap}`}>
-      <span role="cell" className={styles.name}>
-        {behaviour.name}
-      </span>
-      <span role="cell" className={styles.clip} title={scope.title}>
-        {scope.text}
-      </span>
-      <span role="cell" className={styles.settings}>
-        {behaviour.settings.length === 0
-          ? "—"
-          : behaviour.settings.map((setting) => (
-              <span key={setting.field} className={styles.setting}>
-                <span className={styles.field}>{setting.field}</span> {setting.value}
-              </span>
-            ))}
-      </span>
-      <span role="cell" className={styles.state}>
-        <span className={`${styles.dot} ${behaviour.enabled ? styles.healthy : styles.idle}`} aria-hidden="true" />
-        <span className={styles.stateText}>{behaviour.enabled ? "enabled" : "disabled"}</span>
-      </span>
-    </div>
+    <li className={styles.item}>
+      <div className={styles.row}>
+        <button
+          type="button"
+          className={styles.expand}
+          aria-expanded={open}
+          aria-label={`Preview ${file.path}`}
+          disabled={file.preview === null}
+          onClick={() => setOpen((value) => !value)}
+        >
+          <ChevronRight size={15} className={styles.chevron} data-open={open || undefined} aria-hidden="true" />
+        </button>
+        {logo ? <img className={styles.logo} src={logo.src} alt="" width={18} height={18} data-mark={logo.mark || undefined} /> : null}
+        <span className={styles.main}>
+          <span className={styles.name} title={file.path}>
+            {file.path}
+          </span>
+          <span className={styles.meta}>
+            {[file.folder === "" ? "Whole project" : `Folder ${file.folder}`, sizeText(file.bytes)].join(" · ")}
+          </span>
+        </span>
+        {file.state === "changed" ? <span className={`${styles.tag} ${styles.tagWarn}`}>Changed: switch on again to approve</span> : null}
+        {file.secret_like ? <span className={`${styles.tag} ${styles.tagWarn}`}>Secret masked</span> : null}
+        {file.hidden_characters ? <span className={`${styles.tag} ${styles.tagWarn}`}>Hidden characters</span> : null}
+        {unavailable ? <span className={styles.tag}>{file.problem_text ?? "Unavailable"}</span> : null}
+        <Switch
+          checked={file.state === "included"}
+          label={`Give ${file.path} to agents`}
+          disabled={busy || unavailable}
+          onChange={onSwitch}
+        />
+      </div>
+      {open && file.preview !== null ? (
+        // The text is the project's own and untrusted: it is only ever rendered as text.
+        <pre className={styles.preview}>{file.preview}</pre>
+      ) : null}
+    </li>
   );
 }
 
-function Effective({ agents }: { agents: AgentDto[] }) {
-  const { behaviours, error, agentId, selectAgent } = useBehaviours();
-  const pickerId = useId();
-  // The read of the chosen Agent may still be on its way, with the answer of the previous one in hand.
-  const effective = behaviours?.effective?.agent_id === agentId ? behaviours.effective : null;
-  const reviewDeclared =
-    effective !== null &&
-    !effective.review_enforced &&
-    effective.settings.some((setting) => setting.field === "review.required" && setting.value === "yes");
+/** The project's instruction files: which ones Cortex hands to its agents, each with its text. */
+function InstructionFiles() {
+  const { state } = useAgents();
+  const { projectId, insights, problem, refresh, select, setInstruction, dismissProblem } = useProjects();
+  const [busy, setBusy] = useState<string | null>(null);
 
-  let content;
-  if (agentId === null) {
-    content = (
-      <p className={styles.empty}>
-        {agents.length === 0 ? "No agents yet." : "Choose an agent to see what the behaviours decide for it."}
-      </p>
-    );
-  } else if (effective === null) {
-    content = error ? null : <p className={styles.empty}>Loading the effective values…</p>;
-  } else {
-    content = (
-      <>
-        {reviewDeclared ? (
-          <p role="status" className={styles.warning}>
-            Review is required but not applied yet: no task waits for a review in this version.
-          </p>
-        ) : null}
-        <div role="table" aria-label="Effective values" className={styles.table}>
-          <div role="row" className={`${styles.row} ${styles.effectiveCols} ${styles.head}`}>
-            {["Field", "Value", "From"].map((name) => (
-              <span key={name} role="columnheader">
-                {name}
-              </span>
-            ))}
-          </div>
-          {effective.settings.map((setting) => (
-            <div key={setting.field} role="row" className={`${styles.row} ${styles.effectiveCols} ${styles.data}`}>
-              <span role="cell" className={`${styles.clip} ${styles.mono}`}>
-                {setting.field}
-              </span>
-              <span role="cell" className={styles.clip} title={setting.value}>
-                {setting.value}
-              </span>
-              <span role="cell" className={styles.clip}>
-                {sourceLabel(setting)}
-              </span>
-            </div>
-          ))}
-        </div>
-      </>
-    );
-  }
+  useEffect(() => {
+    void refresh();
+  }, [refresh, projectId]);
+
+  const files = insights?.access === "readable" ? insights.instructions : [];
+  const decide = async (file: InstructionDto, include: boolean) => {
+    setBusy(file.path);
+    try {
+      await setInstruction(file, include);
+    } finally {
+      setBusy(null);
+    }
+  };
 
   return (
-    <section className={styles.section} aria-labelledby="behaviours-effective">
-      <div className={styles.sectionHead}>
-        <h2 id="behaviours-effective" className={styles.sectionTitle}>
-          Effective values
+    <section className={styles.card} aria-labelledby="instruction-files">
+      <div className={styles.cardHead}>
+        <span className={styles.cardIcon} aria-hidden="true">
+          <FileText size={16} />
+        </span>
+        <h2 id="instruction-files" className={styles.cardTitle}>
+          Instruction files
         </h2>
+        {state.projects.length > 1 ? (
+          <div className={styles.pills} role="tablist" aria-label="Project of the instruction files">
+            {state.projects.map((project) => (
+              <button
+                key={project.project_id}
+                type="button"
+                role="tab"
+                aria-selected={project.project_id === projectId}
+                className={styles.pill}
+                onClick={() => select(project.project_id)}
+              >
+                {project.name}
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
       <p className={styles.hint}>
-        The most specific level wins, field by field: default, global, project, agent. Retry applies to new tasks.
+        Files that are on are given to every agent of the project. A CLI may still read its own files from the folder.
       </p>
-      <div className={styles.picker}>
-        <label htmlFor={pickerId} className={styles.label}>
-          Agent
-        </label>
-        <select
-          id={pickerId}
-          className={styles.select}
-          value={agentId ?? ""}
-          onChange={(event) => void selectAgent(event.target.value || null)}
-        >
-          <option value="">Choose an agent</option>
-          {agents.map((agent) => (
-            <option key={agent.agent_id} value={agent.agent_id}>
-              {agentLabel(agent)}
-            </option>
+      {problem ? <ErrorNotice error={problem} onDismiss={dismissProblem} /> : null}
+      {state.projects.length === 0 ? (
+        <p className={styles.empty}>Connect a project to see its CLAUDE.md and AGENTS.md files.</p>
+      ) : insights === null ? (
+        <p className={styles.empty}>Looking at the folder…</p>
+      ) : files.length === 0 ? (
+        <p className={styles.empty}>No CLAUDE.md or AGENTS.md in this project.</p>
+      ) : (
+        <ul className={styles.list} aria-label="Instruction files">
+          {files.map((file) => (
+            <InstructionRow key={file.path} file={file} busy={busy === file.path} onSwitch={(include) => void decide(file, include)} />
           ))}
-        </select>
-      </div>
-      {content}
+        </ul>
+      )}
     </section>
   );
 }
 
-/**
- * The Behaviours screen body: the behaviours the Core read from behaviors.json at boot, the entries that are not
- * valid, the permission requests it ignored, the conflicts, and what they decide for the Agent picked at the bottom.
- * Read only: behaviors.json is edited by hand and read when Cortex starts.
- */
-export function BehavioursView({ dataDir }: { dataDir: string | null }) {
-  const { behaviours, error, agentId, refresh, selectAgent } = useBehaviours();
-  const { state } = useAgents();
+const IDLE_CHOICES = [
+  { label: "Keep them", secs: null },
+  { label: "10 min", secs: 600 },
+  { label: "30 min", secs: 1800 },
+  { label: "1 h", secs: 3600 },
+  { label: "4 h", secs: 14_400 },
+];
 
-  // Opening the screen reads the Core again: the Agents may have changed since.
+/** A new behaviour in plain choices; the Core checks it and says what is wrong. */
+function NewBehaviour({ onClose }: { onClose: () => void }) {
+  const { state } = useAgents();
+  const { save } = useBehaviours();
+  const [name, setName] = useState("");
+  const [scope, setScope] = useState<string>("global");
+  const [retries, setRetries] = useState<number | null>(null);
+  const [review, setReview] = useState(false);
+  const [idle, setIdle] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<ErrorDto | null>(null);
+  const nameId = useId();
+
+  const submit = async () => {
+    const entry: Record<string, unknown> = { name: name.trim(), scope: scope === "global" ? "global" : { project: scope } };
+    if (retries !== null) entry.retry = { max_retries: retries };
+    if (review) entry.review = { required: true };
+    if (idle !== null) entry.idle = { release_after_secs: idle };
+    setSaving(true);
+    setProblem(null);
+    try {
+      await save(entry);
+      onClose();
+    } catch (reason) {
+      setProblem(toErrorDto(reason));
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form
+      className={styles.form}
+      aria-label="New behaviour"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      <label htmlFor={nameId} className={styles.label}>
+        Name
+      </label>
+      <input
+        id={nameId}
+        className={styles.input}
+        value={name}
+        placeholder="careful-retries"
+        autoFocus
+        onChange={(event) => setName(event.target.value)}
+      />
+      <span className={styles.label}>Applies to</span>
+      <div className={styles.choices} role="radiogroup" aria-label="Applies to">
+        {[{ id: "global", name: "All projects" }, ...state.projects.map((project) => ({ id: project.project_id, name: project.name }))].map(
+          (choice) => (
+            <button
+              key={choice.id}
+              type="button"
+              role="radio"
+              aria-checked={scope === choice.id}
+              className={styles.pill}
+              onClick={() => setScope(choice.id)}
+            >
+              {choice.name}
+            </button>
+          ),
+        )}
+      </div>
+      <span className={styles.label}>Retry failed tasks</span>
+      <div className={styles.choices} role="radiogroup" aria-label="Retry failed tasks">
+        {[null, 0, 1, 2, 3, 5].map((count) => (
+          <button
+            key={String(count)}
+            type="button"
+            role="radio"
+            aria-checked={retries === count}
+            className={styles.pill}
+            onClick={() => setRetries(count)}
+          >
+            {count === null ? "Default" : count === 0 ? "Never" : `${count}×`}
+          </button>
+        ))}
+      </div>
+      <span className={styles.label}>Release idle agents after</span>
+      <div className={styles.choices} role="radiogroup" aria-label="Release idle agents after">
+        {IDLE_CHOICES.map((choice) => (
+          <button
+            key={choice.label}
+            type="button"
+            role="radio"
+            aria-checked={idle === choice.secs}
+            className={styles.pill}
+            onClick={() => setIdle(choice.secs)}
+          >
+            {choice.label}
+          </button>
+        ))}
+      </div>
+      <div className={styles.switchRow}>
+        <span className={styles.label}>Require a review of finished tasks</span>
+        <Switch checked={review} label="Require a review of finished tasks" onChange={setReview} />
+      </div>
+      {problem ? (
+        <div className={styles.full}>
+          <ErrorNotice error={problem} />
+        </div>
+      ) : null}
+      <div className={styles.formActions}>
+        <Button type="button" disabled={saving} onClick={onClose}>
+          Cancel
+        </Button>
+        <Button type="submit" variant="primary" disabled={saving || name.trim() === ""}>
+          {saving ? "Saving…" : "Save behaviour"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function BehaviourRow({
+  behaviour,
+  busy,
+  onSwitch,
+  onMenu,
+}: {
+  behaviour: BehaviourDto;
+  busy: boolean;
+  onSwitch: (enabled: boolean) => void;
+  onMenu: (event: MouseEvent<HTMLLIElement>) => void;
+}) {
+  const { state } = useAgents();
+  const scope = policyScopeLabel(behaviour.scope, state.projects, state.agents);
+  return (
+    <li className={styles.item} onContextMenu={onMenu} data-off={!behaviour.enabled || undefined}>
+      <div className={styles.row}>
+        <span className={styles.main}>
+          <span className={styles.name}>{behaviour.name}</span>
+          <span className={styles.meta} title={scope.title}>
+            {scope.text}
+          </span>
+        </span>
+        <span className={styles.settings}>
+          {behaviour.settings.map((setting) => (
+            <span key={setting.field} className={styles.tag}>
+              {settingText(setting)}
+            </span>
+          ))}
+        </span>
+        <Switch checked={behaviour.enabled} label={`Behaviour ${behaviour.name}`} disabled={busy} onChange={onSwitch} />
+      </div>
+    </li>
+  );
+}
+
+/**
+ * The Behaviours screen: the project's instruction files, which Cortex hands to its agents, and the behaviours of
+ * `behaviors.json`, turned on and off, added and removed here; what changes applies at once.
+ */
+export function BehavioursView() {
+  const { behaviours, error, refresh, setEnabled, remove } = useBehaviours();
+  const [adding, setAdding] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [problem, setProblem] = useState<ErrorDto | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const menu = useContextMenu<BehaviourDto>();
+
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  // An Agent the Core no longer lists cannot be read: back to none.
-  useEffect(() => {
-    if (agentId !== null && state.loaded && !state.agents.some((agent) => agent.agent_id === agentId)) {
-      void selectAgent(null);
+  const toggle = async (name: string, enabled: boolean) => {
+    setBusy(name);
+    setProblem(null);
+    try {
+      await setEnabled(name, enabled);
+    } catch (reason) {
+      setProblem(toErrorDto(reason));
+    } finally {
+      setBusy(null);
     }
-  }, [agentId, state.loaded, state.agents, selectAgent]);
+  };
 
-  let empty: string | null = null;
-  if (behaviours === null) empty = error ? null : "Loading behaviours…";
-  else if (behaviours.behaviors.length === 0) {
-    empty =
-      behaviours.invalid.length === 0
-        ? // The file keeps the US spelling of the Core's records (QA-011).
-          `No behaviours yet. Add them to the file behaviors.json (${policyFile(dataDir, "behaviors.json")}); Cortex reads it when it starts.`
-        : "No valid behaviours. The entries listed below are not valid.";
-  }
-
+  const list = behaviours?.behaviors ?? [];
   return (
     <div className={styles.area}>
-      {error ? (
-        <div className={styles.notice}>
-          <ErrorNotice error={error} />
-        </div>
-      ) : null}
+      {error ? <ErrorNotice error={error} /> : null}
+      <InstructionFiles />
 
-      <section className={styles.section} aria-label="Behaviours found">
-        <div role="table" aria-label="Behaviours" className={styles.table}>
-          <div role="row" className={`${styles.row} ${styles.behaviourCols} ${styles.head}`}>
-            {["Name", "Scope", "Settings", "State"].map((name) => (
-              <span key={name} role="columnheader">
-                {name}
-              </span>
-            ))}
-          </div>
-          {(behaviours?.behaviors ?? []).map((behaviour) => (
-            <BehaviourRow key={behaviour.name} behaviour={behaviour} projects={state.projects} agents={state.agents} />
-          ))}
+      <section className={styles.card} aria-labelledby="behaviours-title">
+        <div className={styles.cardHead}>
+          <span className={styles.cardIcon} aria-hidden="true">
+            <SlidersHorizontal size={16} />
+          </span>
+          <h2 id="behaviours-title" className={styles.cardTitle}>
+            Behaviours
+          </h2>
+          {adding ? null : (
+            <Button size="sm" className={styles.headButton} onClick={() => setAdding(true)}>
+              <Plus size={14} aria-hidden="true" />
+              New behaviour
+            </Button>
+          )}
         </div>
-        {empty ? <p className={styles.empty}>{empty}</p> : null}
+        <p className={styles.hint}>How agents retry, get reviewed and are released when idle. Changes apply at once.</p>
+        {adding ? <NewBehaviour onClose={() => setAdding(false)} /> : null}
+        {problem ? <ErrorNotice error={problem} onDismiss={() => setProblem(null)} /> : null}
+        {behaviours === null ? (
+          error ? null : (
+            <p className={styles.empty} data-loading>
+              Loading behaviours…
+            </p>
+          )
+        ) : list.length === 0 ? (
+          adding ? null : <p className={styles.empty}>No behaviours yet. Cortex uses its defaults.</p>
+        ) : (
+          <ul className={styles.list} aria-label="Behaviours">
+            {list.map((behaviour) => (
+              <BehaviourRow
+                key={behaviour.name}
+                behaviour={behaviour}
+                busy={busy === behaviour.name}
+                onSwitch={(enabled) => void toggle(behaviour.name, enabled)}
+                onMenu={(event) => menu.openAt(event, behaviour)}
+              />
+            ))}
+          </ul>
+        )}
+        {behaviours && behaviours.conflicts.length > 0 ? (
+          <p className={styles.warning} role="status">
+            <TriangleAlert size={14} aria-hidden="true" />
+            {`Conflicting values for ${behaviours.conflicts.map((conflict) => conflict.field).join(", ")}: neither applies.`}
+          </p>
+        ) : null}
+        {behaviours ? <InvalidEntries invalid={behaviours.invalid} file="behaviors.json" label="Behaviours that are not valid" /> : null}
       </section>
 
-      {behaviours ? (
-        <InvalidEntries invalid={behaviours.invalid} file="behaviors.json" label="Behaviours that are not valid" />
+      {menu.open ? (
+        <ContextMenu
+          key={menu.open.id}
+          anchor={menu.open.at}
+          label={`Behaviour ${menu.open.target.name}`}
+          onClose={menu.close}
+          items={((target) => [
+            { label: target.enabled ? "Turn off" : "Turn on", onSelect: () => void toggle(target.name, !target.enabled) },
+            {
+              label: "Remove",
+              icon: <Trash2 size={14} aria-hidden="true" />,
+              destructive: true,
+              onSelect: () => setRemoving(target.name),
+            },
+          ])(menu.open.target)}
+        />
       ) : null}
-
-      {behaviours && behaviours.ignored_permissions.length > 0 ? (
-        <section className={styles.section} aria-labelledby="behaviours-permissions">
-          <div className={styles.sectionHead}>
-            <h2 id="behaviours-permissions" className={styles.sectionTitle}>
-              Permissions ignored
-            </h2>
-          </div>
-          <p className={styles.hint}>A behaviour never grants a permission: these requests were recorded and ignored.</p>
-          <div role="table" aria-label="Permissions ignored" className={styles.table}>
-            <div role="row" className={`${styles.row} ${styles.permissionCols} ${styles.head}`}>
-              {["Behaviour", "Requested", "Critical"].map((name) => (
-                <span key={name} role="columnheader">
-                  {name}
-                </span>
-              ))}
-            </div>
-            {behaviours.ignored_permissions.map((ignored) => (
-              <div
-                key={ignored.index}
-                role="row"
-                className={`${styles.row} ${styles.permissionCols} ${styles.data} ${styles.wrap}`}
-              >
-                <span role="cell" className={styles.breakable}>
-                  {ignored.name ?? `#${ignored.index + 1}`}
-                </span>
-                <span role="cell" className={`${styles.mono} ${styles.breakable}`}>
-                  {ignored.requested.join(", ") || "—"}
-                </span>
-                <span role="cell" className={`${styles.mono} ${styles.breakable}`}>
-                  {ignored.critical.join(", ") || "—"}
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
+      {removing ? (
+        <ConfirmDialog
+          title="Remove behaviour?"
+          confirmLabel="Remove"
+          busyLabel="Removing…"
+          destructive
+          onConfirm={() => remove(removing)}
+          onClose={() => setRemoving(null)}
+        >
+          <p>
+            <strong>{removing}</strong> is removed from behaviors.json and stops applying.
+          </p>
+        </ConfirmDialog>
       ) : null}
-
-      {behaviours && behaviours.conflicts.length > 0 ? (
-        <section className={styles.section} aria-labelledby="behaviours-conflicts">
-          <div className={styles.sectionHead}>
-            <h2 id="behaviours-conflicts" className={styles.sectionTitle}>
-              Conflicts
-            </h2>
-            <span className={styles.sectionCount}>
-              {`${behaviours.conflicts.length} ${behaviours.conflicts.length === 1 ? "field" : "fields"}`}
-            </span>
-          </div>
-          <p className={styles.hint}>Behaviours of one scope set different values: neither applies, the level below decides.</p>
-          <div role="table" aria-label="Conflicts" className={styles.table}>
-            <div role="row" className={`${styles.row} ${styles.conflictCols} ${styles.head}`}>
-              {["Field", "Level", "Behaviours"].map((name) => (
-                <span key={name} role="columnheader">
-                  {name}
-                </span>
-              ))}
-            </div>
-            {behaviours.conflicts.map((conflict) => (
-              <div
-                key={`${conflict.level}:${conflict.field}:${conflict.behaviors.join(",")}`}
-                role="row"
-                className={`${styles.row} ${styles.conflictCols} ${styles.data} ${styles.wrap}`}
-              >
-                <span role="cell" className={`${styles.mono} ${styles.breakable}`}>
-                  {conflict.field}
-                </span>
-                <span role="cell">{conflict.level}</span>
-                <span role="cell" className={styles.breakable}>
-                  {conflict.behaviors.join(", ")}
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
-
-      <Effective agents={state.agents} />
     </div>
   );
 }

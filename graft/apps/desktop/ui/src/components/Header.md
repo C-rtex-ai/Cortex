@@ -1,4 +1,4 @@
 # apps/desktop/ui/src/components/Header.tsx
 
-- HeaderProps · interface · L7-L17 — interface HeaderProps
-- Header · function · L23-L35 — function Header({ title, count, panelName, panelOpen, onTogglePanel, children }: HeaderProps)
+- HeaderProps · interface · L6-L14 — interface HeaderProps
+- Header · function · L21-L34 — function Header({ group, title, count, children }: HeaderProps)

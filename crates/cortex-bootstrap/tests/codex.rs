@@ -88,6 +88,16 @@ fn turn_result(events: &Mutex<Vec<Event>>, n: usize) -> Option<String> {
     Some(completed.payload["result"].as_str()?.to_owned())
 }
 
+/// What the first `session.turn_failed` says: its cause and message.
+fn failure_of(events: &Mutex<Vec<Event>>) -> String {
+    let events = events.lock().unwrap_or_else(PoisonError::into_inner);
+    events
+        .iter()
+        .find(|event| event.event_type == "session.turn_failed")
+        .map(|event| format!("{} - {}", event.payload["cause"], event.payload["message"]))
+        .unwrap_or_default()
+}
+
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + CLI_TIMEOUT;
     while !done() {
@@ -139,7 +149,15 @@ fn real_codex_remembers_across_turns_runs_no_process_between_them_and_stops_clea
     core.api()
         .send_to_agent(id, "Remember the word PINEAPPLE. Reply with exactly: NOTED")
         .unwrap();
+    // A failed turn ends the wait at once, with what the CLI said (a usage
+    // limit, a missing login), instead of a timeout.
     wait_until("the first turn", || {
+        assert_eq!(
+            count(&events, "session.turn_failed"),
+            0,
+            "the first turn failed: {}",
+            failure_of(&events)
+        );
         count(&events, "session.turn_completed") >= 1
     });
     assert!(

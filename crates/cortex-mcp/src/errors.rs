@@ -35,6 +35,8 @@ fn kind_of(code: &str, category: ErrorCategory) -> &'static str {
         | "message.sender_limit"
         | "message.expired"
         | "message.recipient_unavailable"
+        | "message.no_coordinator"
+        | "message.coordinator_ambiguous"
         | "proposal.superseded"
         | "proposal.already_decided"
         | "proposal.too_many_pending" => "state_conflict",
@@ -149,6 +151,16 @@ mod tests {
             ("message.expired", ErrorCategory::User, "state_conflict"),
             (
                 "message.recipient_unavailable",
+                ErrorCategory::User,
+                "state_conflict",
+            ),
+            (
+                "message.no_coordinator",
+                ErrorCategory::User,
+                "state_conflict",
+            ),
+            (
+                "message.coordinator_ambiguous",
                 ErrorCategory::User,
                 "state_conflict",
             ),

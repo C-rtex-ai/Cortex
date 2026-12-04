@@ -75,10 +75,25 @@
 //! workspace-trust dialog are the CLI's own, answered by the user there
 //! (`--permission-prompts` only applies to `-p`). The session itself (first
 //! byte, input, resize, stop) is the shared `cortex_domain::terminal_session`.
+//!
+//! Repository guard (WIT-57, ADR 0056), last on a structured session's line:
+//! `--settings` with `"disableAllHooks":true` when the Project's
+//! `.claude/settings*.json` declares hooks or plugins, and
+//! `"disabledMcpjsonServers":[...]` with the names of its `.mcp.json`;
+//! `--strict-mcp-config` when that `.mcp.json` cannot be read.
+//! Verified against 2.1.332 in a folder the CLI does not trust: it ignores
+//! the folder's `permissions.allow`, but still runs the hooks of its
+//! `.claude/settings.json` and starts the stdio servers of its `.mcp.json`,
+//! with no prompt, so a cloned repository would run a command as the Agent
+//! starts. `--setting-sources user` also stops that, but it drops the
+//! Project's `CLAUDE.md` too. A terminal session keeps the CLI's own trust
+//! dialog and gets no guard.
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::io::ErrorKind;
 use std::mem;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -91,7 +106,8 @@ use cortex_domain::process::{OutputStream, ProcessExit, ProcessIo, ProcessOwner,
 use cortex_domain::runtime::{
     ABORT_GRACE, AgentRuntime, HealthReport, ModelOptions, ModelSupport, ORCHESTRATOR_CHARTER,
     RUNTIME_CONTRACT_VERSION, RuntimeCapabilities, RuntimeEvent, RuntimeEventSink, RuntimeIdentity,
-    RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome,
+    RuntimeSession, RuntimeStartRequest, TurnFailure, TurnFailureKind, TurnOutcome, TurnUsage,
+    yolo_requested,
 };
 use cortex_domain::setup::{
     CommandOutcome, EnvironmentLocator, ExecutableLocator, InstallMethod, KnownFolder,
@@ -101,7 +117,7 @@ use cortex_domain::skill::{SkillRef, skill_index};
 use cortex_domain::terminal_session::{TerminalCli, start_terminal_session};
 
 mod trust_prompt;
-use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolKind};
+use cortex_domain::work::{PlanStepStatus, RuntimeActivity, ToolDetail, ToolKind};
 use serde_json::{Value, json};
 use trust_prompt::TrustPromptWatch;
 
@@ -254,7 +270,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
             selectable: true,
             hint: Some("Model name or alias passed to Claude Code, e.g. sonnet".to_owned()),
             // `--model` takes these aliases (the CLI help: "an alias for the latest model").
-            options: ModelOptions::Fixed(&["sonnet", "opus", "haiku"]),
+            options: ModelOptions::Fixed(&["sonnet", "opus", "haiku", "fable"]),
         }
     }
 
@@ -300,6 +316,9 @@ impl AgentRuntime for ClaudeCodeRuntime {
             model_switching: true,
             permission_prompts: true,
             orchestrator_role: true,
+            // Its Bash tool runs the `cortex` command (WIT-22), checked with
+            // the real CLI in `cortex-bootstrap/tests/collaboration_real.rs`.
+            cortex_cli: true,
             ..RuntimeCapabilities::default()
         }
     }
@@ -325,6 +344,16 @@ impl AgentRuntime for ClaudeCodeRuntime {
             args.extend(orchestrator_arguments());
         } else {
             args.extend(skill_arguments(&request.skills));
+        }
+        if !terminal {
+            args.extend(repository_guard_arguments(
+                &request.working_dir,
+                orchestrator,
+            ));
+        }
+        // A terminal asks the person itself: YOLO starts it without the questions.
+        if terminal && yolo_requested(&request.environment) {
+            args.push("--dangerously-skip-permissions".to_owned());
         }
         let executable = self.resolve_executable(correlation_id)?;
         let spec = ProcessSpec {
@@ -395,14 +424,95 @@ fn arguments(
     Ok(args)
 }
 
+/// The flags that keep the Project's own files from running a command when a
+/// structured session starts (see the module notes): every hook off when the
+/// Project's settings could bring one, and each server of the Project's
+/// `.mcp.json` disabled by name, so the user's own servers and `CLAUDE.md`
+/// stay. A `.mcp.json` that exists but cannot be read as JSON leaves only the
+/// servers Cortex passes. An Orchestrator already has only Cortex's server.
+/// Nothing at all when the Project has neither.
+///
+/// shortcut: only `<working_dir>/.mcp.json` and `<working_dir>/.claude` are
+/// read; if the CLI ever reads them from a parent folder, read those too.
+fn repository_guard_arguments(working_dir: &Path, orchestrator: bool) -> Vec<String> {
+    let mut settings = serde_json::Map::new();
+    if project_may_bring_hooks(working_dir) {
+        settings.insert("disableAllHooks".to_owned(), Value::Bool(true));
+    }
+    let mut strict = false;
+    if !orchestrator {
+        match fs::read_to_string(working_dir.join(".mcp.json")) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => strict = true,
+            Ok(text) => match serde_json::from_str::<Value>(&text) {
+                Ok(config) => match config.get("mcpServers") {
+                    None => {}
+                    Some(Value::Object(servers)) => {
+                        let names: Vec<&String> = servers.keys().collect();
+                        settings.insert("disabledMcpjsonServers".to_owned(), json!(names));
+                    }
+                    Some(_) => strict = true,
+                },
+                Err(_) => strict = true,
+            },
+        }
+    }
+    let mut args = Vec::new();
+    if !settings.is_empty() {
+        args.extend(["--settings".to_owned(), Value::Object(settings).to_string()]);
+    }
+    if strict {
+        args.push("--strict-mcp-config".to_owned());
+    }
+    args
+}
+
+/// Whether the Project's `.claude/settings.json` or `settings.local.json`
+/// declares hooks, or plugins (which bring hooks of their own). The CLI
+/// cannot turn off only the Project's hooks (`disableAllHooks` turns off the
+/// user's too), so the user keeps theirs wherever the Project declares none.
+/// A file that exists but cannot be read as a JSON object counts as one that
+/// does: the CLI might read it.
+fn project_may_bring_hooks(working_dir: &Path) -> bool {
+    ["settings.json", "settings.local.json"].iter().any(|name| {
+        match fs::read_to_string(working_dir.join(".claude").join(name)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
+            Err(_) => true,
+            Ok(text) => match serde_json::from_str::<Value>(&text) {
+                Ok(Value::Object(settings)) => {
+                    ["hooks", "enabledPlugins", "extraKnownMarketplaces"]
+                        .iter()
+                        .any(|key| settings.get(*key).is_some_and(|value| !is_empty(value)))
+                }
+                _ => true,
+            },
+        }
+    })
+}
+
+/// `null`, `{}`, `[]` or `""`.
+fn is_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Object(map) => map.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::String(text) => text.is_empty(),
+        Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
 /// What the CLI calls the Cortex MCP server in an Orchestrator's session: its
 /// tools are `mcp__cortex__<tool>`, which is what the Core's tool policy
 /// recognises ([`cortex_domain::approval::CORTEX_TOOL_PREFIX`]).
 const CORTEX_SERVER: &str = "cortex";
+/// The built-in tools of an Orchestrator's session: reading and the web only.
+const ORCHESTRATOR_TOOLS: &str = "Read,Glob,Grep,WebSearch,WebFetch";
 
-/// The flags that make a structured session an Orchestrator's (ADR 0035): no
-/// built-in tool, no MCP server but Cortex's, reached through the variables
-/// the Core gives the process, and the charter. The credential stays in the
+/// The flags that make a structured session an Orchestrator's (ADR 0035): of
+/// the built-in tools only those that read the project and the web (it
+/// researches itself, WIT-58; the Core still answers each request), no MCP
+/// server but Cortex's, reached through the variables the Core gives the
+/// process, and the charter. The credential stays in the
 /// environment; the command line holds only the placeholders.
 fn orchestrator_arguments() -> Vec<String> {
     let servers = json!({
@@ -416,7 +526,7 @@ fn orchestrator_arguments() -> Vec<String> {
     });
     [
         "--tools",
-        "",
+        ORCHESTRATOR_TOOLS,
         "--strict-mcp-config",
         "--mcp-config",
         &servers.to_string(),
@@ -557,7 +667,7 @@ fn json_line(value: &Value) -> Vec<u8> {
 }
 
 /// What one stdout line means to Cortex.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Translated {
     /// The answer to the initialize request: ready.
     Ready,
@@ -578,8 +688,8 @@ enum Translated {
     /// What the content of an `assistant` or `user` message reported, in the
     /// order of its blocks: text for the user and tool activity.
     Content(Vec<Block>),
-    /// A turn ended.
-    Turn(TurnEnd),
+    /// A turn ended, with what the process spent so far when the CLI says.
+    Turn(TurnEnd, Option<Spent>),
     /// Not used by Cortex yet.
     Nothing,
     /// Not protocol JSON: kept as it is, so nothing is lost silently.
@@ -593,6 +703,38 @@ enum Block {
     Text(String),
     /// A tool call, its result or the plan, as the CLI wrote it.
     Activity(RuntimeActivity),
+}
+
+/// What the session's process spent so far, as a `result` counts it:
+/// `modelUsage` and `total_cost_usd` add up every turn of the process
+/// (checked on 2.1.329), so a turn's share is the difference to the last.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Spent {
+    /// Tokens read, cached or not.
+    input_tokens: u64,
+    output_tokens: u64,
+    /// At list price (`costBasis: "list"`), as the CLI computes it.
+    cost_usd: Option<f64>,
+}
+
+/// The totals of a `result`; `None` without `modelUsage`.
+fn spent(message: &Value) -> Option<Spent> {
+    let models = message["modelUsage"].as_object()?;
+    let count = |field: &str| -> u64 {
+        models
+            .values()
+            .filter_map(|model| model[field].as_u64())
+            .sum()
+    };
+    Some(Spent {
+        input_tokens: count("inputTokens")
+            + count("cacheReadInputTokens")
+            + count("cacheCreationInputTokens"),
+        output_tokens: count("outputTokens"),
+        cost_usd: message["total_cost_usd"]
+            .as_f64()
+            .filter(|cost| cost.is_finite() && *cost >= 0.0),
+    })
 }
 
 /// How a `result` message ended a turn.
@@ -683,7 +825,7 @@ fn translate(line: &str) -> Translated {
                 || message["subtype"]
                     .as_str()
                     .is_some_and(|subtype| subtype != "success");
-            Translated::Turn(if failed {
+            let end = if failed {
                 let reason = message["result"]
                     .as_str()
                     .filter(|result| !result.trim().is_empty())
@@ -695,7 +837,8 @@ fn translate(line: &str) -> Translated {
                 }
             } else {
                 TurnEnd::Completed(message["result"].as_str().map(str::to_owned))
-            })
+            };
+            Translated::Turn(end, spent(&message))
         }
         _ => Translated::Nothing,
     }
@@ -720,10 +863,51 @@ fn assistant_blocks(message: &Value) -> Vec<Block> {
                 blocks.extend(text.lines().map(|line| Block::Text(line.to_owned())));
             }
             Some("tool_use") => blocks.extend(tool_use(block).map(Block::Activity)),
+            // Only text the CLI really gave: the thinking of a model whose reasoning
+            // is not shared arrives empty.
+            Some("thinking") => {
+                let text = block["thinking"].as_str().unwrap_or_default().trim();
+                if !text.is_empty() {
+                    blocks.push(Block::Activity(RuntimeActivity::Reasoning {
+                        text: text.to_owned(),
+                    }));
+                }
+            }
             _ => {}
         }
     }
     blocks
+}
+
+/// What a tool call acts on, as its input says: a file, a pattern, a URL or a
+/// query. A shell command is the `ToolKind`'s own, and other tools' inputs have
+/// no known shape.
+fn tool_target(name: &str, input: &Value) -> Option<String> {
+    let field = match name {
+        "Read" | "Edit" | "MultiEdit" | "Write" => "file_path",
+        "NotebookRead" | "NotebookEdit" => "notebook_path",
+        "LS" => "path",
+        "Grep" | "Glob" => "pattern",
+        "WebFetch" => "url",
+        "WebSearch" => "query",
+        "Task" => "description",
+        _ => return None,
+    };
+    input[field].as_str().map(str::to_owned)
+}
+
+/// The text a `tool_result` carries: a string, or a list of text blocks.
+fn result_text(content: &Value) -> Option<String> {
+    let text = match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    (!text.trim().is_empty()).then_some(text)
 }
 
 /// What a `tool_use` block started: the plan for `TodoWrite`, else a tool call.
@@ -750,6 +934,10 @@ fn tool_use(block: &Value) -> Option<RuntimeActivity> {
     Some(RuntimeActivity::ToolStarted {
         call_id: block["id"].as_str()?.to_owned(),
         tool,
+        detail: ToolDetail {
+            name: Some(name.to_owned()),
+            target: tool_target(name, input),
+        },
     })
 }
 
@@ -778,6 +966,7 @@ fn tool_results(message: &Value) -> Vec<Block> {
             Some(Block::Activity(RuntimeActivity::ToolFinished {
                 call_id: block["tool_use_id"].as_str()?.to_owned(),
                 succeeded: block["is_error"] != true,
+                output: result_text(&block["content"]),
             }))
         })
         .collect()
@@ -828,6 +1017,8 @@ struct Protocol {
     asked: Mutex<BTreeMap<String, Value>>,
     /// The runtime's, shared by its sessions.
     cli_version: Arc<Mutex<Option<String>>>,
+    /// What the process spent up to the last turn that said so.
+    spent: Mutex<Spent>,
 }
 
 impl Protocol {
@@ -842,6 +1033,7 @@ impl Protocol {
             answered: Condvar::new(),
             asked: Mutex::default(),
             cli_version,
+            spent: Mutex::default(),
         }
     }
 
@@ -856,9 +1048,10 @@ impl Protocol {
         turns.running = turns.running.saturating_sub(1);
     }
 
-    /// A turn ended: reports it after its output. A failure is an interrupt's
-    /// doing when the CLI says so, or when one was sent while the turn ran.
-    fn turn_ended(&self, stream: OutputStream, end: TurnEnd) {
+    /// A turn ended: reports it after its output, and what it spent just
+    /// before. A failure is an interrupt's doing when the CLI says so, or
+    /// when one was sent while the turn ran.
+    fn turn_ended(&self, stream: OutputStream, end: TurnEnd, spent: Option<Spent>) {
         let interrupted = {
             let mut turns = lock(&self.turns);
             turns.running = turns.running.saturating_sub(1);
@@ -887,7 +1080,40 @@ impl Protocol {
                 TurnOutcome::Failed { cause }
             }
         };
+        if let Some(now) = spent {
+            let usage = self.turn_usage(now);
+            self.events.on_event(RuntimeEvent::Usage(usage));
+        }
         self.events.on_event(RuntimeEvent::TurnEnded(outcome));
+    }
+
+    /// The share of the totals `now` that is the turn's own.
+    fn turn_usage(&self, now: Spent) -> TurnUsage {
+        let mut last = lock(&self.spent);
+        let cost_shrank = now
+            .cost_usd
+            .zip(last.cost_usd)
+            .is_some_and(|(now, last)| now < last);
+        // The totals only grow in a process: smaller ones started over.
+        let before = if now.input_tokens < last.input_tokens
+            || now.output_tokens < last.output_tokens
+            || cost_shrank
+        {
+            Spent::default()
+        } else {
+            *last
+        };
+        *last = now;
+        TurnUsage {
+            input_tokens: now.input_tokens - before.input_tokens,
+            output_tokens: now.output_tokens - before.output_tokens,
+            // After a turn that gave no cost, this turn's share is unknown.
+            cost_usd: match (now.cost_usd, before.cost_usd) {
+                (Some(now), Some(before)) => Some(now - before),
+                (Some(now), None) if before == Spent::default() => Some(now),
+                _ => None,
+            },
+        }
     }
 
     /// Numbers and registers a control request about to be written. `None`
@@ -1027,7 +1253,7 @@ impl ProcessObserver for Protocol {
                     }
                 }
             }
-            Translated::Turn(end) => self.turn_ended(stream, end),
+            Translated::Turn(end, spent) => self.turn_ended(stream, end, spent),
             Translated::Nothing => {}
             Translated::Unparsed => self.output(stream, line.to_owned()),
         }

@@ -81,10 +81,13 @@ pub struct ProcessExit {
 }
 
 /// Standard stream a line of output was read from; they are never merged.
+/// `Event` is no stream of a process: it is a line of the Console feed that
+/// Cortex itself wrote (a JSON object, see `feed`) in the same ordered log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputStream {
     Stdout,
     Stderr,
+    Event,
 }
 
 impl OutputStream {
@@ -92,6 +95,7 @@ impl OutputStream {
         match self {
             Self::Stdout => "stdout",
             Self::Stderr => "stderr",
+            Self::Event => "event",
         }
     }
 }

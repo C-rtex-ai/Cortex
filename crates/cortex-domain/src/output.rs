@@ -6,12 +6,13 @@
 use std::collections::VecDeque;
 
 use crate::process::OutputStream;
+use crate::time::Timestamp;
 
 /// Text kept per Agent; the oldest lines go first when it is exceeded.
 const MAX_BUFFER_BYTES: usize = 256 * 1024;
 /// A longer line is cut and marked.
 const MAX_LINE_BYTES: usize = 8 * 1024;
-const TRUNCATION_MARKER: &str = " [... truncated]";
+pub(crate) const TRUNCATION_MARKER: &str = " [... truncated]";
 
 /// One line, numbered in arrival order across the Agent's sessions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +20,9 @@ pub struct OutputLine {
     pub seq: u64,
     pub stream: OutputStream,
     pub text: String,
+    /// When Cortex received it; `None` for a line seeded from the transcript
+    /// after a restart, which did not keep the time.
+    pub at: Option<Timestamp>,
 }
 
 /// The lines after a cursor. `dropped` counts the lines after the cursor that
@@ -38,12 +42,22 @@ pub struct OutputBuffer {
 
 impl OutputBuffer {
     pub fn push(&mut self, stream: OutputStream, text: &str) {
+        self.append(stream, text, None);
+    }
+
+    /// [`Self::push`] for a line received at `at`.
+    pub fn push_at(&mut self, stream: OutputStream, text: &str, at: Timestamp) {
+        self.append(stream, text, Some(at));
+    }
+
+    fn append(&mut self, stream: OutputStream, text: &str, at: Option<Timestamp>) {
         let text = bounded(text);
         self.bytes += text.len();
         self.lines.push_back(OutputLine {
             seq: self.next_seq,
             stream,
             text,
+            at,
         });
         self.next_seq += 1;
         while self.bytes > MAX_BUFFER_BYTES {
@@ -110,6 +124,20 @@ mod tests {
         assert_eq!(all.dropped, 0);
         assert_eq!(buffer.since(Some(1)).lines.len(), 1);
         assert!(buffer.since(Some(2)).lines.is_empty());
+    }
+
+    #[test]
+    fn a_line_keeps_the_time_it_arrived_and_a_seeded_one_has_none() {
+        let mut buffer = OutputBuffer::default();
+        buffer.push(OutputStream::Stdout, "seeded");
+        buffer.push_at(OutputStream::Event, "{}", Timestamp::from_unix_millis(7));
+
+        let lines = buffer.since(None).lines;
+
+        assert_eq!(lines[0].at, None);
+        assert_eq!(lines[1].at, Some(Timestamp::from_unix_millis(7)));
+        assert_eq!(lines[1].stream, OutputStream::Event);
+        assert_eq!(buffer.since(Some(0)).lines.len(), 1, "same cursor semantics");
     }
 
     #[test]

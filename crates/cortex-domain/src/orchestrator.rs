@@ -24,6 +24,7 @@ use crate::ids::{
 use crate::model_routing::ModelDecision;
 use crate::ports::{ClockPort, EventBusPort, IdPort, JitterPort, NoJitter, ObjectiveRepository};
 use crate::routing::{RouteChoice, RoutingDecision};
+use crate::runtime_error::{self, Fallback};
 use crate::scheduler::{self, Load, ParallelLimits};
 use crate::supervision;
 use crate::task::{
@@ -435,6 +436,20 @@ impl Orchestrator {
         end: AttemptEnd,
         correlation_id: &CorrelationId,
     ) -> Result<Option<Objective>, CortexError> {
+        self.finish_attempt_with_fallback(execution_id, end, None, correlation_id)
+    }
+
+    /// [`Self::finish_attempt`] for an attempt that failed on a limit or a
+    /// refused credential (WIT-58): when the Task goes back to `READY`, it
+    /// records `fallback`, which the Router and the model of the next turn
+    /// follow, and the next attempt waits for no backoff.
+    pub fn finish_attempt_with_fallback(
+        &self,
+        execution_id: &ExecutionId,
+        end: AttemptEnd,
+        fallback: Option<Fallback>,
+        correlation_id: &CorrelationId,
+    ) -> Result<Option<Objective>, CortexError> {
         let updated = {
             let _guard = lock(&self.mutation);
             let Some((mut objective, task_id)) = self.running(execution_id, correlation_id)? else {
@@ -448,6 +463,7 @@ impl Orchestrator {
                 execution_id,
                 &end,
                 None,
+                fallback,
                 now,
                 self.jitter.as_ref(),
                 &mut changes,
@@ -633,6 +649,7 @@ impl Orchestrator {
                 execution_id,
                 &end,
                 evidence,
+                None,
                 now,
                 self.jitter.as_ref(),
                 &mut changes,
@@ -693,6 +710,7 @@ impl Orchestrator {
                     failure_class: None,
                     result: Some(candidate_result),
                 },
+                None,
                 None,
                 now,
                 self.jitter.as_ref(),
@@ -844,6 +862,9 @@ impl Orchestrator {
                 .task_mut(task_id)
                 .ok_or_else(|| Task::not_found_error(task_id, correlation_id))?;
             task.push_decision(record);
+            // A person asked again (a credential fixed, a limit reset): an
+            // earlier fallback no longer steers it (WIT-58).
+            task.set_fallback(None);
             let from = task
                 .move_to(
                     TaskState::Ready,
@@ -1062,6 +1083,7 @@ impl Orchestrator {
                             failure_class: None,
                             result: None,
                         },
+                        None,
                         None,
                         now,
                         self.jitter.as_ref(),
@@ -1706,7 +1728,19 @@ fn retry_decision(
         ),
         AttemptOutcome::Failed | AttemptOutcome::Crashed => {
             let retryable = end.failure_class == Some(FailureClass::Retryable);
-            if retryable && !task.retry_policy().retry_on.covers(end.outcome) {
+            let fallback = end
+                .cause
+                .as_ref()
+                .is_some_and(|cause| runtime_error::is_fallback_code(&cause.code));
+            if retryable && fallback {
+                // The caller found another model or runtime and bounds the
+                // fallbacks (`runtime_error::MAX_FALLBACKS`), not the policy.
+                (
+                    TaskState::Ready,
+                    end.cause.clone(),
+                    "fallback to another model or runtime",
+                )
+            } else if retryable && !task.retry_policy().retry_on.covers(end.outcome) {
                 (
                     TaskState::Failed,
                     end.cause.clone(),
@@ -1757,6 +1791,7 @@ fn end_attempt(
     execution_id: &ExecutionId,
     end: &AttemptEnd,
     evidence: Option<Evidence>,
+    fallback: Option<Fallback>,
     now: Timestamp,
     jitter: &dyn JitterPort,
     changes: &mut Vec<Change>,
@@ -1790,7 +1825,15 @@ fn end_attempt(
     let from = task
         .move_to(next, cause, now)
         .map_err(|invalid| invalid.into_internal_error(correlation_id))?;
-    if next == TaskState::Ready && end.outcome != AttemptOutcome::Cancelled {
+    let mut recorded_fallback = None;
+    if next == TaskState::Ready
+        && let Some(fallback) = fallback
+    {
+        // A fallback runs at once, on another model or runtime (WIT-58).
+        recorded_fallback = serde_json::to_value(&fallback).ok();
+        task.set_fallback(Some(fallback));
+        task.set_not_before(None);
+    } else if next == TaskState::Ready && end.outcome != AttemptOutcome::Cancelled {
         let delay = task
             .retry_policy()
             .jittered_delay_after(failures, jitter.permille());
@@ -1803,6 +1846,9 @@ fn end_attempt(
     change.payload["execution_id"] = json!(execution_id.as_str());
     change.payload["attempt_number"] = json!(attempt_number);
     change.payload["attempt_outcome"] = json!(end.outcome.as_str());
+    if let Some(fallback) = recorded_fallback {
+        change.payload["fallback"] = fallback;
+    }
     if let Some(evidence) = &evidence {
         change.payload["evidence"] = json!(evidence.kind());
     }

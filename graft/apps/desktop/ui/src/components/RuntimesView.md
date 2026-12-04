@@ -1,17 +1,17 @@
 # apps/desktop/ui/src/components/RuntimesView.tsx
 
-- Shown · interface · L14-L17 — interface Shown
-- copyText · function · L44-L67 — async function copyText(text: string): Promise<boolean>
-- CopyValue · function · L70-L97 — function CopyValue({ value, what }: { value: string; what: string })
-- copy · function · L76-L82 — copy = async ()
-- Dot · function · L99-L101 — function Dot({ className }: { className: string })
-- needsSignIn · function · L107-L109 — function needsSignIn(item: RuntimeSetupItemDto): boolean
-- showsInstall · function · L115-L117 — function showsInstall(item: RuntimeSetupItemDto): boolean
-- TaskDetail · function · L119-L136 — function TaskDetail({ task, name }: { task: RuntimeInstallTaskDto; name: string })
-- RowProps · interface · L138-L143 — interface RowProps
-- RuntimeRow · function · L145-L219 — function RuntimeRow({ item, selected, disabled, onToggle }: RowProps)
-- RuntimesViewProps · interface · L221-L226 — interface RuntimesViewProps
-- RuntimesView · function · L232-L374 — function RuntimesView({ firstRun, onFirstRunDone }: RuntimesViewProps)
-- toggle · function · L260-L266 — toggle = (runtimeId: string)
-- startInstall · function · L268-L275 — startInstall = async ()
-- leaveFirstRun · function · L277-L279 — leaveFirstRun = async ()
+- Shown · interface · L18-L21 — interface Shown
+- copyText · function · L48-L71 — async function copyText(text: string): Promise<boolean>
+- CopyValue · function · L74-L101 — function CopyValue({ value, what }: { value: string; what: string })
+- copy · function · L80-L86 — copy = async ()
+- Dot · function · L103-L105 — function Dot({ className }: { className: string })
+- needsSignIn · function · L111-L113 — function needsSignIn(item: RuntimeSetupItemDto): boolean
+- showsInstall · function · L119-L121 — function showsInstall(item: RuntimeSetupItemDto): boolean
+- TaskDetail · function · L126-L164 — function TaskDetail({ task, name }: { task: RuntimeInstallTaskDto; name: string })
+- RowProps · interface · L166-L171 — interface RowProps
+- RuntimeRow · function · L173-L247 — function RuntimeRow({ item, selected, disabled, onToggle }: RowProps)
+- RuntimesViewProps · interface · L249-L254 — interface RuntimesViewProps
+- RuntimesView · function · L260-L446 — function RuntimesView({ firstRun, onFirstRunDone }: RuntimesViewProps)
+- toggle · function · L290-L296 — toggle = (runtimeId: string)
+- startInstall · function · L298-L305 — startInstall = async ()
+- leaveFirstRun · function · L307-L309 — leaveFirstRun = async ()

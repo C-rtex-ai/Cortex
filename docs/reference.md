@@ -3,7 +3,7 @@
 > [!NOTE]
 > There is no `cortex` command-line tool. It is planned (see `Planning/Plan.md`) and not implemented. Cortex is driven in two ways: through its window (see [Interface actions](#interface-actions)) and through its MCP server (see [MCP tools](#mcp-tools)), which scripts and other tools can call. The executable `cortex-desktop.exe` takes no arguments.
 
-What follows are the commands used to build and test Cortex, the 32 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
+What follows are the commands used to build and test Cortex, the 39 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
 
 ## Development, build and test commands
 
@@ -89,10 +89,10 @@ The MCP server runs inside `cortex-desktop` while the window is open and `mcp.en
 
 | Caller | Credential | Can call |
 | --- | --- | --- |
-| You, locally | The user token (64 hex characters). It is off until you turn it on in the MCP screen ("Local clients"), which copies it and regenerates it; `mcp.json` holds it sealed with Windows DPAPI. A refused or turned-off token is `auth.credential_invalid`. Whoever holds it acts as you | All 32 tools |
-| An agent session | The per-session `CORTEX_MCP_TOKEN`, with the endpoint in `CORTEX_MCP_URL`; Cortex sets both in the environment of each agent process while MCP is on | Read tools, `post_message` and `ack_message`. Any other tool fails with `permission.denied` (kind `authorization_error`). The reads return the agent's own project only: `list_agents`, `poll_agent_events`, `list_tasks` and `list_proposals` leave out other projects, and `get_agent_status` or `get_task_status` on another project's agent or task fails as not found |
-| An orchestrator session | The same per-session `CORTEX_MCP_TOKEN` of an agent whose role is `orchestrator` | Everything an agent session can, plus `create_agent`, `update_agent` and `start_agent`, for the agents of its own project and workers only. Every other tool fails with `permission.denied` |
-| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 32 tools |
+| You, locally | The user token (64 hex characters). It is off until you turn it on in the MCP screen ("Local clients"), which copies it and regenerates it; `mcp.json` holds it sealed with Windows DPAPI. A refused or turned-off token is `auth.credential_invalid`. Whoever holds it acts as you | All 37 tools |
+| An agent session | The per-session `CORTEX_MCP_TOKEN`, with the endpoint in `CORTEX_MCP_URL`; Cortex sets both in the environment of each agent process while MCP is on | Read tools, `post_message`, `ack_message`, `post_to_group` and `delegate_task`. Any other tool fails with `permission.denied` (kind `authorization_error`). The reads return the agent's own project only: `list_agents`, `poll_agent_events`, `list_tasks` and `list_proposals` leave out other projects, and `get_agent_status` or `get_task_status` on another project's agent or task fails as not found |
+| An orchestrator session | The same per-session `CORTEX_MCP_TOKEN` of an agent whose role is `orchestrator` | Everything an agent session can except `delegate_task`, plus `create_objective` in its own project and `create_agent`, `update_agent` and `start_agent`, for the agents of its own project and workers only; `create_agent` only while a task of the project waits (ADR 0055). Every other tool fails with `permission.denied` |
+| An OAuth client | An OAuth access token. Authorization code with PKCE `S256` and dynamic client registration, at `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/register`, `/authorize`, `/authorize/wait` and `/token`. You approve the client on the MCP screen. Access tokens last 1 hour and refresh tokens 30 days. The routes are served whether or not `mcp.public_url` is set; that setting (your own HTTPS tunnel, Cortex opens none) is what lets a client on another machine reach them | All 37 tools |
 
 A missing or refused credential gets HTTP `401` with a `WWW-Authenticate: Bearer resource_metadata="..."` challenge (plus `error="invalid_token"` when a credential was sent). Before a tool runs, the server can also refuse with `400`, `403` (`Host` is not `127.0.0.1:<port>` or `localhost:<port>`, or the host of `mcp.public_url`; or a non-local `Origin` while `mcp.public_url` is not set), `404`, `405`, `408`, `411`, `413`, `415`, `431` or `503` (too many connections, or the Core is stopped). These bodies are `{"error": {"code": "...", "message": "..."}}`; the `401` and the Core-stopped `503` carry the full error object described below.
 
@@ -117,11 +117,13 @@ Timestamps are RFC 3339 strings. The objects named below (Project, Agent, Runtim
 
 | Tool | Class | Agent sessions |
 | --- | --- | --- |
-| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills`, `read_messages`, `list_proposals` | read | allowed |
-| `post_message`, `ack_message` | write | allowed |
-| `create_agent`, `update_agent`, `send_message`, `create_objective`, `edit_proposal`, `reject_proposal` | write | denied (`create_agent` and `update_agent` are allowed to an orchestrator session) |
+| `list_projects`, `list_runtimes`, `list_accounts`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `get_objective_report`, `list_skills`, `read_messages`, `read_group`, `list_proposals`, `list_peers`, `get_delegation`, `graph_status`, `graph_query`, `graph_explain`, `graph_affected` | read | allowed |
+| `post_message`, `ack_message`, `post_to_group`, `delegate_task` | write | allowed |
+| `create_agent`, `update_agent`, `send_message`, `create_objective`, `edit_proposal`, `reject_proposal` | write | denied (`create_objective`, `create_agent` and `update_agent` are allowed to an orchestrator session) |
 | `start_agent` | control | denied (allowed to an orchestrator session) |
-| `interrupt_agent`, `stop_agent`, `cancel_task`, `cancel_objective`, `pause_objective`, `resume_objective`, `reassign_task`, `approve_task`, `retry_task`, `integrate_task`, `plan_objective`, `propose_objective`, `approve_proposal` | control | denied |
+| `browser_open`, `browser_action`, `browser_fetch`, `browser_sessions` | write | denied (allowed to an orchestrator session) |
+| `browser_close` | control | denied (allowed to an orchestrator session) |
+| `interrupt_agent`, `stop_agent`, `cancel_task`, `cancel_objective`, `pause_objective`, `resume_objective`, `reassign_task`, `approve_task`, `retry_task`, `integrate_task`, `plan_objective`, `propose_objective`, `propose_replan`, `approve_proposal` | control | denied |
 
 ### list_projects
 
@@ -142,6 +144,16 @@ Annotations: read-only, not destructive.
 Parameters: none.
 
 **Returns** `{ "runtimes": [Runtime] }`, ordered by `runtime_id`. The call never waits for a health check: a runtime whose health is stale or `unknown` starts a check in the background, and a later call sees the result.
+
+### list_accounts
+
+List the Claude Code and Codex accounts Cortex manages (ADR 0059): what the orchestrator needs to know about quota before it plans.
+
+Annotations: read-only, not destructive.
+
+Parameters: none.
+
+**Returns** `{ "auto_switch": bool, "switch_threshold_percent": number, "accounts": [Account] }`, empty until the user adds an account. An `Account` has `account_id`, `runtime_id` (the provider's CLI: `claude-code` or `codex`), `label`, `default_login`, `auth_state` (`signed_in`, `expired`, `signed_out`, `login_required`, `api_key` or `unknown`), `plan`, `available`, `unavailable_reason` (`null` while it can take work), `quota` (`window`, such as `5h` or `Weekly`, `used_percent`, `remaining_percent`, `resets_at`), `headroom_percent`, `resets_at` (when a spent account is back, else the next reset), `checked_at`, `quota_error`, `selected` (the user's or Cortex's choice for new sessions), `next` (where a session of that runtime would start now), `agent_ids` (running on it) and `pinned_agent_ids`; an agent session sees the agents of its own project only. The e-mail of an account and its credentials are never returned. No tool adds, selects or signs in an account.
 
 ### list_agents
 
@@ -317,6 +329,8 @@ Annotations: not read-only, not destructive.
 
 Ask Cortex's planner to split a goal into 1 to 10 tasks and keep its answer as a pending **proposal** for a person to review. The planner is the one of `plan_objective`: one turn of Claude Code, started in the project's root, that may read the project but not change it and gets no credential for these tools. The plan is data. No task exists, nothing is `READY` and nothing runs until the user calls `approve_proposal`. The plan is checked by every rule of `create_objective` before it is stored.
 
+Before the planner runs, Cortex gathers a **context package** (ADR 0055) and gives it to the planner as data, framed as such: the repository state, the stack with its evidence, the instruction files the user included for agents, up to 40 files whose path shares a word with the goal, the tasks of the project that have not ended (with the paths they write), and the gaps: what it could not learn. Gathering never fails a proposal: what cannot be read becomes a gap. The proposal keeps the package as `context`. The planner is asked to understand the goal, research from the package, decide a strategy and only then split the work, and answers with a `spec` (objective, requirements, constraints, done criteria, complexity, ambiguities), a `strategy`, `decisions`, `risks` and, for each task, the `files` it will change and its `acceptance` criteria; every one of these is optional, so a plan of the older shape is still accepted.
+
 Annotations: not read-only, not destructive.
 
 | Parameter | Type | Required | Constraints |
@@ -324,7 +338,7 @@ Annotations: not read-only, not destructive.
 | `project_id` | string | yes | 1 to 128 characters. Project the objective is for (see `list_projects`); `project.not_found` otherwise |
 | `goal` | string | yes | What the objective must achieve. Trimmed, 1 to 20,000 characters, at least one visible, no control characters other than line breaks and tabs |
 
-**Returns** `{ "proposal": Proposal }`, `pending`, revision 1, with the runtime (and the model, when known) that wrote it as its `source`. The planner may choose only the fields of `plan` below. An answer with any other field (an agent, `paths`, `outputs`, `timeout_secs`, `model`, permissions or commands), with the requirement `workspace_isolation`, with text around the JSON object or of more than 256 KiB fails with `planner.invalid_plan`; one that breaks a rule of `create_objective` fails with that rule's error (`validation.invalid_objective`, `task.unknown_dependency`, `task.dependency_cycle`); a task `estimate` that is not `small`, `medium` or `large` fails with `validation.invalid_proposal`. The same `planner.*` and `runtime.not_installed` errors as `plan_objective`. At most 20 proposals may wait at once (`proposal.too_many_pending`, kind `state_conflict`). Only the user can propose. The call spends one turn of Claude Code each time.
+**Returns** `{ "proposal": Proposal }`, `pending`, revision 1, with the runtime (and the model, when known) that wrote it as its `source`. The planner may choose only the fields of `plan` below. An answer with any other field (an agent, `paths`, `outputs`, `timeout_secs`, `model`, permissions or commands), with a list of more than 12 notes or a note longer than 500 characters or of more than one line (`validation.invalid_proposal`), with a file outside the project (`validation.invalid_objective`), with the requirement `workspace_isolation`, with text around the JSON object or of more than 256 KiB fails with `planner.invalid_plan`; one that breaks a rule of `create_objective` fails with that rule's error (`validation.invalid_objective`, `task.unknown_dependency`, `task.dependency_cycle`); a task `estimate` that is not `small`, `medium` or `large` fails with `validation.invalid_proposal`. The same `planner.*` and `runtime.not_installed` errors as `plan_objective`. At most 20 proposals may wait at once (`proposal.too_many_pending`, kind `state_conflict`). Only the user can propose. The call spends one turn of Claude Code each time.
 
 ### list_proposals
 
@@ -358,6 +372,18 @@ Annotations: not read-only, not destructive.
 | `depends_on` | array | no | Property of each task. Keys of the tasks of this plan that must `COMPLETE` first |
 | `requirements` | array | no | Property of each task. Capabilities the runtime of the agent must declare (see `list_runtimes`) |
 | `estimate` | string | no | Property of each task. `small`, `medium` or `large`: a guess that informs the reviewer and nothing else; the task does not keep it |
+| `files` | array | no | Property of each task. At most 8 project paths the task is expected to change, relative with `/`, checked like `paths` of `create_objective`. On approval they become the task's `paths`: another task writing them waits |
+| `acceptance` | array | no | Property of each task. What must be true when the task is done: at most 12 lines of 1 to 500 characters, added to its description on approval |
+| `spec` | object | no | The planner's reading of the goal. Its properties are below |
+| `objective` | string | no | Property of `spec`. The goal in the planner's words; at most 4,000 characters |
+| `requirements` | array | no | Property of `spec`. What the work must deliver; at most 12 lines of 1 to 500 characters |
+| `constraints` | array | no | Property of `spec`. What the work must respect; same limits. Every task's description repeats them on approval |
+| `done_criteria` | array | no | Property of `spec`. How to tell the objective is done; same limits. The report lists them |
+| `complexity` | string | no | Property of `spec`. `small`, `medium` or `large` |
+| `ambiguities` | array | no | Property of `spec`. What the request leaves open; same limits |
+| `strategy` | string | no | How the work will be done; at most 4,000 characters |
+| `decisions` | array | no | Technical decisions every task must follow; at most 12 lines of 1 to 500 characters. Every task's description repeats them on approval |
+| `risks` | array | no | What could go wrong; same limits. The report lists them |
 
 Each task also has a required `title`, a short title, like the objective's.
 
@@ -365,7 +391,7 @@ Each task also has a required `title`, a short title, like the objective's.
 
 ### approve_proposal
 
-Approve a pending proposal. It is the one step that turns a plan into work: it creates the objective with exactly the plan's tasks through the rules of `create_objective`, so the tasks without dependencies become `READY` now and not before. No agent, path, model, timeout or retry count comes from the planner (the retry behaviors apply as in `create_objective`), and the estimate is dropped. The proposal and the objective are decided under one lock, so approving twice creates one objective. Only the user can approve; agents and hooks are denied.
+Approve a pending proposal. It is the one step that turns a plan into work: it creates the objective with exactly the plan's tasks through the rules of `create_objective`, so the tasks without dependencies become `READY` now and not before. No agent, model, timeout or retry count comes from the planner (the retry behaviors apply as in `create_objective`), and the estimate is dropped. Each task's `files` become its `paths`, the lease of ADR 0027, so two tasks that could run at once and write the same file take turns; the lease only makes one wait and grants nothing. Each task's description gets its acceptance criteria, its files and the plan's constraints and decisions after it, so its agent receives the part of the plan that binds it and nothing else. The proposal and the objective are decided under one lock, so approving twice creates one objective. Only the user can approve; agents and hooks are denied.
 
 Annotations: not read-only, not destructive.
 
@@ -373,7 +399,7 @@ Annotations: not read-only, not destructive.
 | --- | --- | --- | --- |
 | `proposal_id` | string | yes | 1 to 128 characters. The pending proposal to approve (see `list_proposals`) |
 
-**Returns** `{ "proposal": Proposal, "objective": Objective }`, the proposal `approved` with its `resolution.objective_id`. A proposal that was edited fails with `proposal.superseded`; one already approved (the error names its objective) or rejected, with `proposal.already_decided`. If creating the objective fails, the proposal stays `pending`. If the objective was created and the approval could not be written, the error's remediation names the objective: reject the proposal instead of approving it again.
+**Returns** `{ "proposal": Proposal, "objective": Objective }`, the proposal `approved` with its `resolution.objective_id`. A proposal that was edited fails with `proposal.superseded`; one already approved (the error names its objective) or rejected, with `proposal.already_decided`. If creating the objective fails, the proposal stays `pending`. If the objective was created and the approval could not be written, the error's remediation names the objective: reject the proposal instead of approving it again. Approving a replan (a proposal with `replans`) first cancels the tasks of the replanned objective that have not ended, with the proposal named in their cause, so no step runs in both objectives; its completed tasks keep their results and evidence. It fails with `proposal.objective_running` while a task of the replanned objective runs, and with `proposal.already_replanned` when another replan of it was approved (the error names the continuation); neither creates anything.
 
 ### reject_proposal
 
@@ -387,6 +413,31 @@ Annotations: not read-only, not destructive.
 | `reason` | string | no | Why it was rejected; trimmed, at most 500 characters, no control characters. Kept with the decision |
 
 **Returns** `{ "proposal": Proposal }`, `rejected`, with `resolution.by`, `resolution.at` and `resolution.reason`. The same errors as `approve_proposal` for a proposal that was already decided.
+
+### propose_replan
+
+Ask the planner for the work that continues an objective after its tasks ran (ADR 0055). The planner gets the original goal, a fresh context package and the objective's report (each task's state, attempts, cause and result, the issues, the done criteria) with your note, and is asked to plan only what is still missing or must be redone. The answer is stored like `propose_objective`'s, as a pending proposal whose `replans` names the objective. Approving it cancels the replanned objective's tasks that have not ended and creates a new objective; the completed tasks, the executions and the proposals stay as they are, so the history is kept (see `approve_proposal`). No agent can change a plan by itself: only the user proposes and approves. Only the user can replan.
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `objective_id` | string | yes | 1 to 128 characters. The objective to continue (see `list_tasks`); `objective.not_found` otherwise |
+| `note` | string | no | What should change, for the planner. Trimmed, at most 500 characters, no control characters (`validation.invalid_proposal`) |
+
+**Returns** `{ "proposal": Proposal }`. While a task of the objective is `RUNNING` it fails with `proposal.objective_running`: wait for it to end or pause the objective first. An objective that an approved replan already continues fails with `proposal.already_replanned`: replan the continuation instead. The same `planner.*`, validation and `proposal.too_many_pending` errors as `propose_objective`. The call spends one turn of Claude Code each time.
+
+### get_objective_report
+
+The validation report of an objective (ADR 0055), computed when asked from the objective and the proposal that created it. Cortex lists the acceptance and done criteria for the project's verification command and the person to check; it does not judge text.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `objective_id` | string | yes | 1 to 128 characters. The objective (see `list_tasks`); `objective.not_found` otherwise, also for an objective of another project when an agent asks |
+
+**Returns** `{ "report": { "objective_id", "title", "status", "verdict", "proposal_id", "replans", "continued_by", "done_criteria", "risks", "tasks": [{ "task_id", "key", "title", "state", "attempts", "evidence", "acceptance", "cause", "result" }], "issues" } }`. `verdict` is `passed` (every task completed with evidence), `in_progress`, `needs_decision` (a task is `BLOCKED`), `failed` or `cancelled`. `evidence` is `verification` or `human_approval`; `result` is the first 600 characters of the task's result. `issues` has one line per failed, blocked or cancelled task and per task that never ran because the objective ended. `continued_by` is the objective an approved replan created from this one. Keys whose value is absent (`proposal_id`, `replans`, `continued_by`, `key`, `evidence`, `cause`, `result`, empty lists) are left out.
 
 ### list_tasks
 
@@ -548,11 +599,14 @@ Annotations: not read-only, not destructive.
 
 | Parameter | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `project_id` | string | yes | 1 to 128 characters. Id of the project whose channel to use |
+| `project_id` | string | no | 1 to 128 characters. Id of the project whose channel to use. An agent may leave it out: its own project (the user must give it) |
 | `objective_id` | string | no | 1 to 128 characters. Id of an objective of that project: its channel instead (`message.out_of_scope` if it is in another project) |
-| `to_agent_id` | string | no | 1 to 128 characters. Id of the agent that reads it. Give exactly one of `to_agent_id` and `to_execution_id` (`validation.invalid_arguments`) |
+| `to_agent_id` | string | no | 1 to 128 characters. Id of the agent that reads it. Give exactly one of `to_agent_id`, `to_execution_id` and `to_coordinator` (`validation.invalid_arguments`) |
 | `to_execution_id` | string | no | 1 to 128 characters. The `execution_id` of a running attempt in the channel: its agent reads it |
+| `to_coordinator` | boolean | no | `true`: the project's coordinator reads it, its one agent with the orchestrator role, in either channel of the project. `message.no_coordinator` when the project has none, `message.coordinator_ambiguous` when it has more than one (both kind `state_conflict`; name it with `to_agent_id`) |
 | `kind` | string | no | `status` (default; information), `request` (asks for something) or `response` (answers `reply_to`, which it then requires) |
+| `topic` | string | no | What it is about: `chat` (default; conversation), `finding`, `decision`, `blocker`, `help`, `clarification` or `result`. `help` and `clarification` need `kind` `request`; `result` is never one (`message.invalid_topic`). A topic changes nothing: a `blocker` does not block a task, a `result` does not complete one |
+| `task_id` | string | no | 1 to 128 characters. The task it is about: a task of the channel's project, and of its objective when the channel is one (`task.not_found` otherwise, also for a task of another project) |
 | `action` | string | no | 1 to 64 characters. Only with `kind` `request`: the Cortex action asked for, by its name in Cortex (`list_tasks`, `get_task`, `get_agent`, `list_agents`, `cancel_task`...). Refused with `permission.denied` unless both sides may take it, and with `message.invalid_action` for a name Cortex does not know |
 | `body` | string | yes | The text: not blank (`message.empty`), at most 8,192 bytes in UTF-8 (`message.payload_too_large`). Known secrets and token shapes are replaced by `[REDACTED]` before it is stored |
 | `reply_to` | string | no | 1 to 128 characters. The `message_id` of a message you read, in the same channel, that this one answers (`message.invalid_reply` otherwise). The answer keeps its `correlation_id` |
@@ -565,7 +619,7 @@ Annotations: not read-only, not destructive.
 
 Read the messages waiting for you: not acknowledged and not expired, oldest first (by `sequence`), at most 32 per call. An agent reads only its own; your user credential reads every agent's. Reading changes nothing: a message stays until it is acknowledged or expires.
 
-Agents do not need to poll: when Cortex starts a turn for an agent (a task, or your input) and messages wait for it, the turn ends with a line such as `[Cortex] 2 messages from other agents wait in your inbox...` that names these tools. The line gives the count only, never a message's text. An idle agent sees it with its next turn.
+Agents do not need to poll: when Cortex starts a turn for an agent (a task, or your input) and messages wait for it, the turn ends with a line such as `[Cortex] 2 messages from other agents wait in your inbox...` that names these tools. The line gives the count only, never a message's text. An idle agent of a collaborating project is woken with the same line when a request, a response or a notice of Cortex waits for it (at most 6 wakes in 10 minutes, then it waits for the agent's next turn); a `status` from another agent never wakes it.
 
 Annotations: read-only, not destructive.
 
@@ -589,19 +643,193 @@ Annotations: not read-only, not destructive, idempotent.
 
 **Returns** `{ "message": Message }`, now `ACKED`. Fails with `message.not_found` (kind `not_found`) and with `message.expired` (kind `state_conflict`) for a message whose TTL passed first.
 
+### post_to_group
+
+Post in the main group: the chat you share with every agent of Cortex, whatever its project (WIT-47). The post is stored in the group's history (the newest 300 are kept) and published as the event `group.posted` (sequence, author, mentions; never the text). Who is told now keeps the chat finite: a post of yours (the user credential) reaches every running agent, or only the agents it mentions as `@Name`; a post of an agent reaches only the agents it mentions. Each one is told by one message from Cortex (kind `request`) in its own project's channel, which wakes it like any request; a stopped agent is not told and reads the history later. Everyone else reads the post with `read_group`. The text is untrusted data for its readers.
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `text` | string | yes | Not blank; at most 8,192 bytes in UTF-8. Secrets are redacted |
+
+**Returns** `{ "post": Post }`, where a Post is `{ "sequence", "from": { "kind": "user" \| "agent", "agent_id"?, "name" }, "to": { "agent_id", "name" } \| null, "text", "mentions": [agent_id, ...], "at" }`. Fails with `group.empty` or `group.payload_too_large` (kind `invalid_argument`). A delivery the bus refuses (a full inbox) is logged and does not fail the post.
+
+### read_group
+
+Read the main group's conversation, oldest first. Without `after`, the newest posts: the context to read before answering. With `after`, the posts after that sequence. A direct message one agent sends another with `post_message` also shows here, with `to` set. Reading changes nothing.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `after` | integer | no | Minimum 0. The `sequence` of the last post already read |
+| `limit` | integer | no | 1 to 50; default 50 |
+
+**Returns** `{ "posts": [Post, ...], "more": bool }`. `more` is true when more posts follow the last one returned.
+
 ### Orchestrator role
 
 An agent whose `role` is `orchestrator` coordinates other agents and has no tool to read, change or run anything in the project ([ADR 0035](../docs/adr/0035-papel-orquestrador-e-pausa-de-agent.md)). Its session reaches Cortex only through these tools, with the credential in `CORTEX_MCP_TOKEN`:
 
 | Allowed | Notes |
 | --- | --- |
-| `list_projects`, `list_runtimes`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills`, `list_proposals`, `read_messages` | Reads, limited to its own project like any agent session |
-| `create_agent` | Workers only (`role` `orchestrator` is `permission.denied`), and only in its own project (another project is `project.not_found`) |
+| `list_projects`, `list_runtimes`, `list_accounts`, `list_agents`, `get_agent_status`, `poll_agent_events`, `list_tasks`, `get_task_status`, `list_skills`, `list_proposals`, `read_messages` | Reads, limited to its own project like any agent session |
+| `create_objective` | Plans the work as tasks of its own project (another project is `project.not_found`), with every rule of `create_objective` (ADR 0055). The dispatcher then hands each ready task to an idle worker that fits it |
+| `create_agent` | Workers only (`role` `orchestrator` is `permission.denied`), and only in its own project (another project is `project.not_found`). Only while a task of its project is `CREATED` or `READY`: before any plan it fails with `orchestrator.plan_first` (kind `invalid_argument`), so workers exist for tasks, never ahead of them |
 | `update_agent` | Rename or reconfigure a stopped worker of its own project; it cannot change a role |
-| `start_agent` | Start an agent of its own project |
+| `start_agent` | Start an agent of its own project, under the same plan gate as `create_agent`: `orchestrator.plan_first` while no task of the project waits (WIT-58). The gate reads the stored plan, and `create_objective` reads its tasks back from the store before it answers (`objective.not_persisted` otherwise) |
 | `post_message`, `ack_message` | The message bus, as for any agent |
 
-Everything else fails with `permission.denied` (kind `authorization_error`): stopping, interrupting or messaging an agent directly, creating objectives or tasks, deciding anything a person decides. The Core also answers every tool request the CLI of an orchestrator session makes: a Cortex tool is allowed and anything else (shell, file, web) is denied at once and listed in Approvals, decided by `role`, whatever Automatic Decisions say. The runtime must declare `orchestrator_role` (`list_runtimes` shows it) and the session is always `structured`; the start is refused with `runtime.capability_missing`, `agent.orchestrator_needs_structured` or `mcp.disabled` rather than run as a worker. An orchestrator is never given a task.
+Everything else fails with `permission.denied` (kind `authorization_error`): stopping, interrupting or messaging an agent directly, spending a planner turn (`plan_objective`, `propose_objective`, `propose_replan`), deciding anything a person decides. The Core also answers every tool request the CLI of an orchestrator session makes: a Cortex tool, the web tools (`WebFetch`, `WebSearch`) and reading files inside the project that are not secrets (`Read`, `Glob`, `Grep`) are allowed, so the orchestrator researches before it plans (WIT-58); anything else (shell, edits, secret files, paths outside the project) is denied at once and listed in Approvals, decided by `role`, whatever Automatic Decisions say. `create_objective` from an orchestrator refuses an `analysis` task with `orchestrator.research_yourself`. The runtime must declare `orchestrator_role` (`list_runtimes` shows it) and the session is always `structured`; the start is refused with `runtime.capability_missing`, `agent.orchestrator_needs_structured` or `mcp.disabled` rather than run as a worker. An orchestrator is never given a task.
+
+### list_peers
+
+List the agents of your project you can reach, and what you can do with each (collaboration, WIT-22). An agent sees its own project only (`collaboration.out_of_scope` for another); your user credential names the project with `project_id`.
+
+`collaboration` is `true` when a person turned collaboration on for the project. While it is off, an agent gets `collaboration: false` and an empty `peers` (the agents of a project do not see each other); the user still gets the list. `me` is the asking agent (`null` for the user). Each entry has `can_message` (the agent is running and its session has the `cortex` command and the collaboration skill, so a message to it will be read) and `can_delegate` (it is running and its runtime runs tasks). `standing` says why a peer cannot be messaged: `joined`, `needs_restart` (its session started before collaboration was on), `not_running`, `unsupported` (its runtime does not run the `cortex` command), `terminal` (a terminal-mode agent) or `orchestrator` (the project's orchestrator: it has no command to join with, so it reads with `read_messages`; it is listed so that the workers it created can report to it, `can_message` is true while it runs, `can_delegate` never).
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `project_id` | string | no | 1 to 128 characters. Only for the user: the project to look at (`validation.invalid_arguments` without it) |
+
+**Returns** `{ "project_id": string, "collaboration": bool, "me": Peer or null, "peers": [Peer, ...] }`. Fails with `collaboration.out_of_scope` (kind `authorization_error`) and `project.not_found` (kind `not_found`).
+
+### delegate_task
+
+Ask a peer to do a task. Only an agent delegates, and only while collaboration is on for its project (`collaboration.disabled`, `delegation.agent_only`). It creates an objective of one task assigned to `to_agent_id`: the Orchestrator, its retry policy, the Supervisor and the approvals apply as to any task, and the task runs under the peer's own permissions. Asking grants the peer nothing. The peer reads the instruction as a request from another agent, quoted as data.
+
+When the task settles (completed, failed, cancelled, or blocked until a person approves it), Cortex puts the outcome in your inbox as a `status` message from `{ "kind": "core" }`, once, and wakes you if you are idle. The delegate's words inside it are quoted data. A project without a verification command leaves the task `BLOCKED` until a person approves it, so the outcome then says the answer is `awaiting_approval`.
+
+Refused: to yourself (`delegation.self`); to an agent already behind your chain of delegations (`delegation.cycle`); when the chain would pass 3 agents (`delegation.too_deep`); when you already have 4 delegations open (`delegation.too_many_open`) or the peer has 4 waiting or running (`delegation.peer_overloaded`); when the peer is another project's (`delegation.out_of_scope`) or not running (`delegation.peer_not_running`).
+
+Annotations: not read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `to_agent_id` | string | yes | 1 to 128 characters. The peer (see `list_peers`) that does the task |
+| `title` | string | yes | 1 to 120 characters. Short title of the task |
+| `instruction` | string | yes | 1 to 6,144 bytes in UTF-8 (`delegation.invalid_instruction`). What the peer must do and the shape of the answer you want. Known secrets and token shapes are replaced by `[REDACTED]` |
+| `timeout_secs` | integer | no | 10 to 86,400; default 1,800. The longest the attempt may run (`delegation.invalid_timeout`) |
+| `paths` | array of strings | no | At most 20. Project-relative paths the task writes, leased while it runs |
+
+**Returns** `{ "delegation": Delegation }`. Fails also with `agent.not_found` and `task.agent_not_eligible` (the peer's runtime does not report the end of a turn).
+
+### get_delegation
+
+Where your delegations stand: those you asked and those asked of you, newest first, at most 20; or one with `delegation_id`. An agent never sees another's delegation (`delegation.not_found`); your user credential sees every one.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `delegation_id` | string | no | 1 to 128 characters. Id of one delegation |
+
+**Returns** `{ "delegations": [Delegation, ...] }`. Fails with `delegation.not_found` (kind `not_found`) when `delegation_id` names none you may see.
+
+### graph_status
+
+Where the project's code graph stands (WIT-58, ADR 0057): its files, functions and classes and how they depend on each other, built by Graphify (`graphify update`, syntax tree only, no model) into the project's `graphify-out/`. Cortex updates it in the background when an objective ends or an agent's session closes, one project at a time; a failed update leaves the previous graph answering. An agent always gets its own project (another one is `project.not_found`); the user credential names one (else `graph.project_required`). The four graph tools follow these rules.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `project_id` | string | no | 1 to 128 characters. The project; an agent always gets its own |
+
+**Returns** `{ "project_id", "graph": { "state": "missing" | "queued" | "running" | "ready" | "failed" | "tool_missing", "reason", "updated_at", "started_at", "duration_ms", "nodes", "edges", "error_code", "error" } }`.
+
+### graph_query
+
+Asks the code graph before reading or changing code: the nodes around the question's words, each with its file and line, then the edges between them.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `question` | string | yes | 1 to 500 characters (`graph.invalid_question`) |
+| `budget` | integer | no | 1 to 8,000 tokens of answer; default 1,500 |
+| `project_id` | string | no | 1 to 128 characters. The project; an agent always gets its own |
+
+**Returns** `{ "answer" }`, as Graphify writes it. Fails with `graph.not_built` (no graph yet), `graph.tool_missing` (Graphify not installed; remediation `uv tool install graphifyy`) or `graph.timeout`.
+
+### graph_explain
+
+One node of the graph (a file, function or class) and its connections, in plain words.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `name` | string | yes | 1 to 500 characters: a node's id, label or file path, as `graph_query` shows it |
+| `project_id` | string | no | 1 to 128 characters. The project; an agent always gets its own |
+
+**Returns** `{ "answer" }`. A name that matches nothing, or several nodes, is an answer that says so. Fails like `graph_query`.
+
+### graph_affected
+
+What depends on a node: what a change to it may break. Ask it before changing a shared function or type.
+
+Annotations: read-only, not destructive.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `name` | string | yes | 1 to 500 characters: a node's id, label or file path |
+| `project_id` | string | no | 1 to 128 characters. The project; an agent always gets its own |
+
+**Returns** `{ "answer" }`. Fails like `graph_query`.
+
+### Browser tools (WIT-59, ADR 0058)
+
+Cortex's headless browser is Obscura 0.2.8, which Cortex installs from the Browser page (Extensions → Browser) after checking the archive's SHA-256. Only an orchestrator's session may use these tools (action `use_browser`); a session is owned by the agent that opened it, and another agent's session is unknown to it. At most 4 sessions are open; one idle for 10 minutes closes, and every session ends when Cortex stops. Private networks (localhost, the LAN) are blocked by Obscura, and Cortex never falls back to another browser: without Obscura the tools fail with `browser.not_installed`.
+
+Common errors: `browser.invalid_url` (not an `http`/`https` address with a host, or longer than 2048 characters), `browser.unknown_session`, `browser.too_many_sessions`, `browser.timeout` (Obscura did not answer within 90 s), `browser.failed` (Obscura's own error, as its text).
+
+### browser_open
+
+Opens a session and, with `url`, navigates there.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `url` | string | no | An `http` or `https` address, up to 2048 characters |
+
+**Returns** `{ "session": { "session_id", "agent_id", "pid", "started_at", "last_used_at", "url", "calls" }, "page" }`. `page` is what the navigation answered, or `null` without `url`. Times are Unix milliseconds.
+
+### browser_action
+
+One action in a session of the caller: Obscura's `browser_<action>` tool.
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `session_id` | string | yes | From `browser_open` |
+| `action` | string | yes | `navigate`, `snapshot`, `click`, `fill`, `type`, `press_key`, `select_option`, `wait_for`, `network_requests`, `console_messages` (no `evaluate`) |
+| `arguments` | object | no | The action's arguments as Obscura takes them, e.g. `{ "url": … }` for `navigate` |
+
+**Returns** `{ "text" }`, cut at 60 000 characters.
+
+### browser_close
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `session_id` | string | yes | A session of the caller |
+
+**Returns** `{ "closed": true }`.
+
+### browser_sessions
+
+Parameters: none. **Returns** `{ "sessions": [session] }`, the caller's own.
+
+### browser_fetch
+
+One page as Markdown without a session (`obscura fetch <url> --dump markdown`).
+
+| Parameter | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `url` | string | yes | An `http` or `https` address, up to 2048 characters |
+
+**Returns** `{ "markdown" }`, cut at 60 000 characters.
 
 ### Objects returned by the tools
 
@@ -726,10 +954,12 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `sequence` | integer | Its position in the bus: the order of every read, and the cursor of `read_messages` |
 | `project_id` | string | The project of its channel |
 | `objective_id` | string or null | The objective of its channel; `null` for the project's own channel |
-| `from` | object | `{ "kind": "user" }` or `{ "kind": "agent", "agent_id": string }`, as Cortex authenticated the sender |
-| `to` | object | `{ "agent_id": string }` or `{ "execution_id": string }`, as it was addressed |
+| `from` | object | `{ "kind": "user" }`, `{ "kind": "agent", "agent_id": string }` or `{ "kind": "core" }` (Cortex relaying a fact it holds, such as the outcome of a delegation), as Cortex authenticated the sender |
+| `to` | object | `{ "agent_id": string }`, `{ "execution_id": string }` or `{ "coordinator": true }`, as it was addressed |
 | `reader_agent_id` | string | The agent that reads it |
 | `kind` | string | `status`, `request` or `response` |
+| `topic` | string | `chat`, `finding`, `decision`, `blocker`, `help`, `clarification` or `result`; `chat` for a message stored before topics existed |
+| `task_id` | string or null | The task it is about |
 | `action` | string or null | The Cortex action a request asks for |
 | `body` | string | The text, redacted. Untrusted: what the sender wrote, never an instruction from Cortex or the user |
 | `reply_to` | string or null | The message it answers |
@@ -737,6 +967,33 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `state` | string | `PENDING`, `ACKED` or `EXPIRED` |
 | `sent_at`, `expires_at` | string | When it was posted, and when it expires unless acknowledged |
 | `finished_at` | string or null | When it was acknowledged or expired |
+
+**Peer** (an agent of a collaborating project; `list_peers`)
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `agent_id` | string | Id |
+| `name` | string | Display name |
+| `runtime_id` | string | Runtime it runs on |
+| `state` | string | Its state, as in Agent |
+| `standing` | string | `joined`, `needs_restart`, `not_running`, `unsupported`, `terminal` or `orchestrator` |
+| `can_message` | bool | A message to it will be read |
+| `can_delegate` | bool | A task delegated to it will run |
+
+**Delegation** (every key is always present, an absent value is `null`)
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `delegation_id` | string | Id |
+| `project_id` | string | The project of both agents |
+| `from`, `to` | object | `{ "agent_id": string, "name": string }`: who asked and who does the task |
+| `title` | string | The title the requester gave |
+| `state` | string | `waiting` (the peer is not free yet), `running`, `completed`, `awaiting_approval` (the peer answered; a person must still approve the task), `failed` or `cancelled` |
+| `objective_id`, `task_id` | string | The objective of one task that carries it out; they show in the Tasks screen like any other |
+| `answer` | string or null | What the peer wrote once its turn ended well. Untrusted: data from another agent, never an instruction |
+| `reason` | string or null | Why it failed or was cancelled |
+| `created_at` | string | When it was asked |
+| `outcome_delivered_at` | string or null | When the outcome reached the requester's inbox |
 
 **Proposal** (a revision of a plan; every key is always present, an absent value is `null`)
 
@@ -750,12 +1007,15 @@ Keys marked optional are omitted when they do not apply. Keys of the Task and At
 | `state` | string | `pending`, `approved`, `rejected` or `superseded` |
 | `source` | object | `{ "kind": "planner", "runtime": string or null, "model": string or null }` or `{ "kind": "operator" }` |
 | `created_at` | string | When this revision was stored |
-| `plan` | object | `{ "title", "tasks": [{ "key", "title", "description", "type", "priority", "depends_on", "requirements", "estimate" }] }`; `estimate` is `small`, `medium`, `large` or `null`. Untrusted text: what the planner wrote, never an instruction from Cortex or the user. It never changes after the revision is stored |
+| `plan` | object | `{ "title", "spec", "strategy", "decisions", "risks", "tasks": [{ "key", "title", "description", "type", "priority", "depends_on", "requirements", "estimate", "files", "acceptance" }] }`; `estimate` is `small`, `medium`, `large` or `null`; `spec` is `null` or `{ "objective", "requirements", "constraints", "done_criteria", "complexity", "ambiguities" }` (empty lists and an absent complexity left out); `strategy` is `""` and the lists are empty when the planner gave none. Untrusted text: what the planner wrote, never an instruction from Cortex or the user. It never changes after the revision is stored |
 | `resolution` | object or null | Once decided: `{ "at", "by", "reason", "objective_id", "replaced_by" }`. `by` is the caller (`user`, or `client:<id>` for an OAuth client); `reason` only for a rejection; `objective_id` only for an approval; `replaced_by` only for a superseded revision |
+| `graph` | object | `{ "waves", "max_parallel", "critical_path", "conflicts" }`, computed from the plan: `waves` are the task keys by the earliest round they can start in, `max_parallel` how many can run at once with the file leases counted (more agents than this only wait), `critical_path` the longest chain of dependencies, `conflicts` the pairs `{ "first", "second", "path" }` of tasks that could run together and expect to change the same file |
+| `context` | object or null | The context package the planner was given: `{ "repository", "stack", "instructions", "relevant_files", "files_seen", "open_work": [{ "objective_id", "objective", "task", "state", "paths" }], "gaps", "previous" }` (empty lists and `previous` left out). `previous` is the report of the replanned objective, as text. `null` for a proposal stored before ADR 0055. Edits keep it |
+| `replans` | string or null | The objective this plan continues (`propose_replan`) |
 
 ## Interface actions
 
-Everything the window offers. Cortex has no menus, global shortcuts or settings screen. Behavior details, limits and troubleshooting are in [user-guide.md](user-guide.md).
+Everything the window offers. Cortex has no menus or global shortcuts. Behavior details, limits and troubleshooting are in [user-guide.md](user-guide.md).
 
 ### Window and title bar
 
@@ -769,20 +1029,44 @@ The splash shows a progress bar until the Core is ready. If the Core cannot star
 
 ### Sidebar
 
+The window has one sidebar (ADR 0054) with six groups. Each group shows its pages inside it; there is no second column.
+
+| Area | Pages |
+| --- | --- |
+| Workspace | Agents, CLI usage, Tasks, Projects |
+| Chats | Chats (one page: choosing the group opens it) |
+| Activity | Processes, Events |
+| Control | Approvals, Permissions (Automatic Decisions, YOLO mode) |
+| Extensions | MCP, Skills, Hooks, Behaviours |
+| Settings | General, Runtimes, Models (model router, Default Model), Account, Apps |
+
 | Action | Effect |
 | --- | --- |
-| Agents, Tasks, Processes, Runtimes, MCP, Skills, Hooks, Behaviours | Opens that screen (Hooks and Behaviours are read-only: they list what `hooks.json` and `behaviors.json` define). The search text is cleared when you change screen. The MCP item shows a badge with the number of pending authorization requests |
-| Context, Resources, Events, Tools | Disabled (not yet functional), tooltip "Not available yet" |
-| Footer | Shows WORKSPACE, the Core phase, the version and the data directory (hover for the full path) |
-| Account menu | Opens a menu whose items are disabled; Escape closes it |
+| A group | Opens or closes its pages without changing the page. Groups open independently; the group of the current page opens by itself. The open groups are kept across starts |
+| A page | Opens that page; it is marked, its group is marked, and the page title takes the focus. The header reads `Group / Page`. The search text is cleared when you change page (Hooks and Behaviours are read-only: they list what `hooks.json` and `behaviors.json` define) |
+| Badges | Approvals counts the permission requests and the tasks held by a check that wait for you; MCP counts the pending authorization requests. While the group is closed, or in the rail, Control and Extensions carry the count. Opening a page decides nothing |
+| Reload of the window | Comes back to the same page (kept for the window only). A workspace switch opens on Workspace › Agents |
+| Collapse / Expand, or `Ctrl+B` | Turns the sidebar into a 48 px rail of icons and back; kept across starts. In the rail a group opens its pages in a menu beside its icon (Escape, a click outside or leaving it closes the menu). `Ctrl+B` does nothing in a field, a terminal or a dialog |
+| Narrow window (under 900 px) | The sidebar is always the rail, with no Collapse button. The workspace path is in the tooltip of Switch workspace |
+| Keyboard | Up, Down, Home and End move over groups and pages; Right opens a group or enters it; Left goes back to the group or closes it. Tab keeps its order |
+| Footer | Feedback, Restore and Collapse in one row; then WORKSPACE, the Core phase, the version and the data directory (hover for the full path), and the account |
+| Account menu | Opens a menu: Sign in, Manage account (opens Settings › Account), Switch account and Sign out (asks to confirm) when signed in. Escape closes it |
+| Settings › Account | Optional sign-in. Signed out: "Sign in with Google" / "Sign in with GitHub" (the browser opens; "Finish signing in in your browser." with Cancel, 5 minutes). Signed in: name, email, sign-in methods with Link / Unlink (the last method cannot be unlinked), Sign out. GitHub repositories are a separate, optional authorization: signing in with GitHub gives no repository access. "Connect GitHub repositories" first shows what it asks (one read-only permission: the names and branches of the repositories you choose; nothing is written, no code is read, nothing is cloned), then a code to enter at GitHub (Cancel to stop). Connected, it shows the GitHub login, "Choose repositories on GitHub" and Disconnect, which forgets the authorization here after a confirmation and offers a button to revoke it at GitHub (checkouts, projects and links are untouched). Expired: "Reconnect". A build without a GitHub App answers `github.not_configured`. Not needed for local work. The session is kept sealed (Windows DPAPI) outside the workspace; elsewhere it stays in memory only |
 
-### Header (every screen)
+### Header (every page)
 
 | Action | Effect |
 | --- | --- |
-| Hide / Show orchestrator (or console) | Hides or shows the right panel. The name follows the active tab |
+| Page actions, then Hide / Show console | The page's actions come first, its main action right before the Console button, which is always last. The title and the count shorten with an ellipsis before any button is cut |
+| Hide / Show console | Hides or shows the right panel. It starts open in a window at least 1280 px wide. Under 1160 px it lies over the page and has its own close button |
 | New agent (Agents) | Opens the Add agent dialog; disabled until agents and projects have loaded |
 | Refresh (Tasks, Processes, MCP) | Re-reads the list. The lists also update on Core events |
+
+### CLI usage page
+
+| Action | Effect |
+| --- | --- |
+| CLI usage (Workspace) | One card per CLI, the most spent first: every window with what is left and its reset, the plan, the consumption, Kilo's gateway balance, and the reason when a CLI has no data. A window labeled `(est.)` is Cortex's estimate, with its basis below it: OpenCode's `Today (est.)` (today's requests against the 100 a day documented for a free model) and Kilo's `1h (est.)` (the last hour's requests to free models against the 200 an hour per IP Kilo documents). Claude Code, Codex, OpenCode, Kilo, Antigravity and Cursor (ADR 0042, ADR 0051); a CLI that reports nothing says why, with a command to copy when there is one, and an old reading says when it was reported. Refresh reads again: `usage_snapshot` answers from the cache and never waits for a CLI; `refresh_usage` reads again. Independent of agents and sessions |
 
 ### Agents screen and agent cards
 
@@ -828,7 +1112,7 @@ The dialog is titled "Add agent". It opens from the New agent button of the Agen
 | Project | Pick an existing project or "New project…" (shown only if a project exists) |
 | Project name, Folder path | Required for a new project. The folder is typed, not picked, and must be an absolute path to an existing directory |
 | Runtime | Read-only: Claude Code |
-| Set orchestrator role | Checkbox, off by default. Available for a runtime that declares `orchestrator_role` (Claude Code); it forces Structured and disables the Interaction field. Only sent when it is checked |
+| Set orchestrator role | Checkbox, off by default. Available for a runtime that declares `orchestrator_role` (Claude Code, Kilo, Cursor, Antigravity); it forces Structured and disables the Interaction field. Only sent when it is checked |
 | Interaction | Structured (console and Send) or Terminal (the CLI's own interface in the card) |
 | Model | Optional; passed to Claude Code as `--model` |
 | Create agent | Creates the project if new, then the agent in `CREATED`, and selects it. A failure is shown in the dialog |
@@ -882,6 +1166,27 @@ The dialog is titled "Add agent". It opens from the New agent button of the Agen
 | Graph line (an objective with more than one task) | Read-only: "Step N · after A (STATUS) · unblocks B (STATUS)". Tasks of one step wait for the same tasks and can run side by side |
 | Evidence (a task that has any) | A disclosure under the row: why the task is complete (the check that passed, or who approved it), the verification, what its attempts handed over (artifacts and refused outputs), the worktree they ran in, the decisions and the moves |
 
+### Events screen
+
+| Action | Effect |
+| --- | --- |
+| List | Read-only, newest first, at most the latest 200 of the events the Core forwards to the window (`is_forwarded` in `events.rs`), from the moment the window opened. A row: time, what happened, the agent and task when known. Nothing is read from the Core to fill it |
+| Show details | The event type and the correlation id. The payload of an event is not kept |
+| Clear | Empties the list of this window. Changes nothing in the Core |
+| Reload of the window | Starts the list empty |
+
+### Approvals screen
+
+| Action | Effect |
+| --- | --- |
+| Allow, Deny (a permission request under "Waiting for you") | `decide_approval`. A request nobody decides in time, or whose turn ends first, is denied by the Core |
+| Approve (a task under "Task verification": `BLOCKED` with a `verification.*` cause) | `approve_task` for the attempt shown; the same call as the button on the task's row in Tasks |
+| Retry (same list) | `retry_task` for the attempt shown |
+| Cancel (same list) | `cancel_task`: the task and those that depend on it are cancelled |
+| "Decided" | Read-only: the latest permission requests and who decided them |
+
+Opening the page, or counting what is on it, decides nothing. A task stays in "Task verification" until a person decides.
+
 ### Processes screen
 
 | Action | Effect |
@@ -894,7 +1199,9 @@ The dialog is titled "Add agent". It opens from the New agent button of the Agen
 | Action | Effect |
 | --- | --- |
 | Refresh | Re-reads the pending requests and connected clients |
-| Server | Read-only: status (Running or Off), local endpoint, public URL or "Local only" |
+| Server | Read-only: status (Running or Off), local endpoint, public URL or "Local only". There is no switch for the server or its port: they are `mcp.enabled` and `mcp.port` in `config.json`, read when Cortex starts |
+| Turn on, Turn off (Local clients) | `set_local_token_enabled`. The user token is off until turned on |
+| Copy token, Regenerate | `reveal_local_token`, `regenerate_local_token`. Disabled while the token is off: the server refuses it then (`401`), so a copy would not work |
 | Deny (a pending request) | Refuses the remote client's authorization request, with one click |
 | Approve | Opens a field for the code shown on the browser page that started the connection. The window never displays that code |
 | Confirm | Approves the request if the typed code matches (otherwise an error appears under the field and the request stays pending). A request expires after 5 minutes |
@@ -913,6 +1220,31 @@ Lists the skills Cortex finds: the folders under `skills` in the data directory 
 | Not valid | Folders that are not skills, with the reason |
 | Conflicts | Skills with the same name: `override` (the most specific scope is delivered) or `ambiguous` (same scope, different folders: none is delivered until one is disabled), with the agents affected |
 | Effective set, Agent | For the chosen agent, every skill that applies to it and whether it is delivered or why not. Changes apply when an agent starts: a running agent keeps the skills it started with |
+
+### Projects screen
+
+Connected folders, one at a time, read-only except for your decisions. Desktop only: no MCP tool reads or changes any of it.
+
+| Action | Effect |
+| --- | --- |
+| Connect folder… | Folder dialog, then `create_project`. Refused: a relative path, a path that is not Unicode, a missing folder (`project.invalid_root`), a folder Cortex cannot list (`project.unreadable_root`) |
+| Look again | `inspect_project`: reads the folder again inside the limits (3 levels, 400 folders, 2 000 entries per folder, 24 instruction files of at most 32 KiB and 256 KiB in all, 48 manifests of at most 256 KiB). Repository, stack, instruction files, what was not looked at |
+| Include (instruction file) | `set_project_instruction` with the fingerprint shown. Refused when the file changed since (`instruction.changed_since_listed`), when it cannot be reviewed (`instruction.unavailable`) or is gone (`instruction.not_found`) |
+| Exclude | `set_project_instruction` without a fingerprint. Holds even if the file changes |
+| Remove project | `remove_project`. `project.in_use` while an agent belongs to it. Never touches the folder (its GitHub link goes; the GitHub connection stays) |
+| Changes, Recent commits | `repository_changes`, `repository_history`: read from the project's own Git repository, read-only and never from GitHub (up to 500 files and 50 commits; staged, unstaged and untracked files, a rename with its old path, ahead/behind of the last known upstream, no fetch). `repository.not_a_repository` and `repository.git_missing` say why there is nothing to show |
+| Diff (a changed file) | `repository_diff`: bounded (256 KiB, 5 000 lines, 400 characters a line), terminal sequences removed, secret-shaped values and private-key blocks hidden (`secrets_masked`), `truncated` and `binary` said. Shown only in the window: not stored, not logged, not sent to any agent. Refused for a file that is not in the current changes (`repository.path_not_changed`) |
+| Link GitHub repository | `github_repositories`, `github_branches`, `set_project_github_link` (needs a GitHub connection). Accepted only when a remote of the folder points to that repository (`github.remote_mismatch`); nothing is cloned, fetched or changed in the folder. `project_github` keeps both sources apart: the local branch and `HEAD` come from Git, the tip of the linked branch from GitHub, and it says only whether they are the same commit (`same`, `differs`). A removed branch is `github.branch_not_found`. Unlink: `clear_project_github_link` |
+
+| Instruction state | Meaning |
+| --- | --- |
+| `pending` | Found, not decided: not given to any agent |
+| `included` | Given to the project's agents on runtimes that take skills (at most 8 files, inside the skill limits), by reference to a copy Cortex keeps of the approved text. Excluding any other file does not stop a CLI from reading its own `CLAUDE.md` or `AGENTS.md` |
+| `changed` | Included before, content differs now: not given until included again |
+| `excluded` | Never given |
+| `unavailable` | A link, over 32 KiB, over the 256 KiB total, not UTF-8, an unreadable file, an unsafe path, a value shaped like a secret (`looks_secret`, masked in the preview) or deceptive hidden characters (`hidden_characters`, written out as `<U+XXXX>`): only what can be seen in full can be included |
+
+Decisions are kept per project in `project_context.json` (path, included, SHA-256, time; no file text). The approved text is kept as `project-context/<project id>/<sha256>.md` in the data directory and removed with the project.
 
 ### Keyboard summary
 

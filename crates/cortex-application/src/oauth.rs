@@ -1450,7 +1450,7 @@ fn is_code_verifier(value: &str) -> bool {
 }
 
 /// `BASE64URL(SHA256(verifier))` (RFC 7636 section 4.2).
-fn code_challenge_s256(verifier: &str) -> String {
+pub(crate) fn code_challenge_s256(verifier: &str) -> String {
     base64url(&Sha256::digest(verifier.as_bytes()))
 }
 

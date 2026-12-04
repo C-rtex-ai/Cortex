@@ -1,7 +1,9 @@
 //! Skills (Plan §41, TODO S10, ADR 0014): versioned guidance an Agent's runtime
 //! is told about. A skill is a folder with a manifest ([`MANIFEST_FILE`]) and
 //! its content (Markdown). Cortex finds them in the global skills directory
-//! and in each Project's `.cortex/skills`, never copies them, and gives a
+//! and in each Project's `.cortex/skills`, and, as plain `SKILL.md` folders
+//! (ADR 0043), in the `.claude`, `.agents`, `.codex` and `.opencode` skills
+//! folders of each Project and of the user's home. It never copies them, and gives a
 //! runtime that declares `skills` only the references ([`SkillRef`]) of the
 //! active ones. A skill only guides: it carries no permission and changes none.
 //!
@@ -248,6 +250,14 @@ fn scope_rule() -> String {
         .to_owned()
 }
 
+/// What a plain `SKILL.md` says about itself (its front matter).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundSkill {
+    pub name: String,
+    pub version: Option<String>,
+    pub description: String,
+}
+
 /// A valid skill as found on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillDefinition {
@@ -340,6 +350,69 @@ impl SkillDefinition {
             scope,
             runtimes,
             content_path,
+            fingerprint,
+        })
+    }
+
+    /// A skill found as a plain `SKILL.md` (ADR 0043): the convention of
+    /// `.claude/skills`, `.agents/skills` and the like, with no `skill.json`.
+    /// What the file says is read leniently (a name is any word, a long
+    /// description is clipped, a missing version is `0.0.0`) because Cortex does
+    /// not own that format; its scope is the one of where it was found.
+    /// `id_folder` makes the id: it keeps `.claude/skills/x` and
+    /// `.agents/skills/x` apart.
+    pub fn found(
+        source: SkillSource,
+        folder_path: PathBuf,
+        id_folder: &str,
+        found: FoundSkill,
+        fingerprint: String,
+    ) -> Result<Self, String> {
+        let name = found.name.trim();
+        if name.is_empty()
+            || name.chars().count() > MAX_NAME_CHARS
+            || name
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || is_bidirectional_control(c))
+        {
+            return Err(format!(
+                "the skill name must be one word of 1 to {MAX_NAME_CHARS} characters"
+            ));
+        }
+        let description: String = found
+            .description
+            .chars()
+            .filter(|c| !c.is_control() && !is_bidirectional_control(*c))
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let description = if description.is_empty() {
+            "No description".to_owned()
+        } else if description.chars().count() > MAX_DESCRIPTION_CHARS {
+            let clipped: String = description.chars().take(MAX_DESCRIPTION_CHARS - 1).collect();
+            format!("{}…", clipped.trim_end())
+        } else {
+            description
+        };
+        let version = found
+            .version
+            .filter(|version| is_version(version))
+            .unwrap_or_else(|| "0.0.0".to_owned());
+        let scope = match &source {
+            SkillSource::Global => SkillScope::Global,
+            SkillSource::Project(project_id) => SkillScope::Project(project_id.clone()),
+        };
+        Ok(Self {
+            skill_id: SkillId::new(&source, id_folder),
+            content_path: folder_path.join(DEFAULT_CONTENT_FILE),
+            source,
+            folder_path,
+            name: name.to_owned(),
+            version,
+            description,
+            scope,
+            runtimes: Vec::new(),
             fingerprint,
         })
     }
@@ -461,7 +534,9 @@ impl SkillState {
                     }
                 }
             }
-            _ => Self::Disabled,
+            Some(_) => Self::Disabled,
+            // Skills are on until the person turns one off (WIT-61): a skill folder is the person's own choice.
+            None => Self::Enabled,
         }
     }
 

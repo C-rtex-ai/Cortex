@@ -23,6 +23,15 @@ export interface CoreStatusDto {
   data_dir_display: string | null;
   /** The MCP server (docs/adr/0009-mcp-acesso-remoto-oauth.md); `null` when it is off or the Core did not start. */
   mcp: McpStatusDto | null;
+  /** Why the enabled MCP server runs on another port than `mcp.port`, or not at all (QA B-04). */
+  mcp_notice?: McpNoticeDto | null;
+}
+
+export interface McpNoticeDto {
+  /** `mcp.port_fallback`, `mcp.bind_failed`, `mcp.token_unavailable` or `mcp.accept_thread_failed`. */
+  code: string;
+  message: string;
+  remediation: string | null;
 }
 
 /** The workspaces a switch can go back to (docs/adr/0017-troca-de-workspace.md). */
@@ -91,6 +100,51 @@ export interface RuntimeDto {
   model_hint: string | null;
   capabilities: string[];
   health: "unknown" | "available" | "unavailable";
+}
+
+/** Two agents that wrote to each other (WIT-58), the latest first. */
+export interface AgentPairDto {
+  agent_ids: [string, string];
+  messages: number;
+  /** RFC 3339 */
+  last_at: string;
+}
+
+/** One message an agent wrote to another, whole (WIT-58). */
+export interface AgentMessageDto {
+  message_id: string;
+  sequence: number;
+  from_agent_id: string;
+  to_agent_id: string;
+  kind: "status" | "request" | "response";
+  topic: string;
+  task_id: string | null;
+  state: "PENDING" | "ACKED" | "EXPIRED";
+  body: string;
+  /** RFC 3339 */
+  sent_at: string;
+}
+
+/** A project's code graph (WIT-58): what the graph tool last built, and whether an update waits or runs. */
+export type CodeGraphState = "missing" | "queued" | "running" | "ready" | "failed" | "tool_missing";
+
+export interface CodeGraphDto {
+  project_id: string;
+  state: CodeGraphState;
+  /** Why the latest update was asked for: `objective_finished`, `session_closed`, `requested`, `recovered`. */
+  reason: string | null;
+  /** RFC 3339: when the latest update that succeeded ended; the graph answers from then on. */
+  updated_at: string | null;
+  started_at: string | null;
+  duration_ms: number | null;
+  nodes: number | null;
+  edges: number | null;
+  /** What reading the whole project would cost an Agent, in tokens, as the latest benchmark measured it. */
+  corpus_tokens: number | null;
+  /** What one question to the graph costs on average, in tokens. */
+  query_tokens: number | null;
+  error_code: string | null;
+  error: string | null;
 }
 
 export interface ProjectDto {
@@ -479,8 +533,11 @@ export interface ObjectiveDto {
 
 export interface OutputLineDto {
   seq: number;
-  stream: "stdout" | "stderr";
+  /** `event`: `text` is one JSON feed entry (`feed.ts`), never text to show as it is. */
+  stream: "stdout" | "stderr" | "event";
   text: string;
+  /** RFC 3339; `null` for a line restored from the transcript after a restart. */
+  at: string | null;
 }
 
 export interface OutputSliceDto {
@@ -547,6 +604,8 @@ export interface CreateTaskRequest {
   assigned_agent_id?: string | null;
   requirements?: string[];
   max_retries?: number | null;
+  /** One of `SettingsDto.models`; left out, the Automatic Decisions or the Default Model choose. */
+  model?: string | null;
 }
 
 export interface CreateObjectiveRequest {
@@ -638,6 +697,149 @@ export interface SkillsDto {
   effective: AgentSkillsDto | null;
 }
 
+/** Whether Cortex may list the project's folder. */
+export type ProjectAccess = "readable" | "missing" | "not_a_folder" | "denied";
+
+/** `none`: the folder is in no Git repository. `git_missing`: Git was not found. `unreadable`: Git could not read it. */
+export type RepositoryState = "none" | "git_missing" | "unreadable" | "found";
+
+/** What differs from `HEAD`, as Git counts it. `partial`: Git's answer was cut, the counts are lower bounds. */
+export interface WorkingTreeDto {
+  staged: number;
+  modified: number;
+  untracked: number;
+  conflicted: number;
+  partial: boolean;
+  clean: boolean;
+}
+
+export interface RepositoryDto {
+  state: RepositoryState;
+  /** One line; set exactly while `state` is `unreadable`. */
+  reason: string | null;
+  /** Set while `state` is `found` and `HEAD` is on a branch. */
+  branch: string | null;
+  detached: boolean;
+  /** The short id of `HEAD`; `null` before the first commit. */
+  head: string | null;
+  /** The top of the working tree; set exactly while the folder is inside the repository and not its top. */
+  top_level: string | null;
+  subfolder: boolean;
+  linked_worktree: boolean;
+  /** Set exactly while `state` is `found`. */
+  changes: WorkingTreeDto | null;
+}
+
+export type StackKind = "language" | "framework" | "tool";
+export type StackConfidence = "high" | "medium" | "low";
+
+/** A language, framework or tool that a manifest or a configuration file names. Nothing is inferred without one. */
+export interface StackFindingDto {
+  name: string;
+  kind: StackKind;
+  confidence: StackConfidence;
+  /** The files that say so, relative to the project root. */
+  evidence: string[];
+  /** Evidence beyond the ones listed. */
+  more_evidence: number;
+}
+
+/**
+ * `pending`: found, not decided, not handed to any Agent by Cortex. `included`: handed to the project's Agents.
+ * `changed`: included before, but the file changed since, so it is not handed over until it is included again.
+ * `excluded`. `unavailable`: it cannot be reviewed in full or used (see `problem`); neither decision is accepted.
+ */
+export type InstructionState = "pending" | "included" | "changed" | "excluded" | "unavailable";
+
+/**
+ * Why a file is `unavailable`. `looks_secret` and `hidden_characters` keep their `preview` (never `null`): the person
+ * may only include what they can see in full, and a masked secret or a character that changes meaning invisibly hides
+ * part of it, so the file cannot be included until it is fixed.
+ */
+export type InstructionProblem =
+  | "link"
+  | "unsafe_path"
+  | "too_large"
+  | "over_budget"
+  | "not_text"
+  | "unreadable"
+  | "looks_secret"
+  | "hidden_characters";
+
+/** An instruction file of the project. Its text is the project's own: untrusted, shown to be reviewed, never obeyed. */
+export interface InstructionDto {
+  /** Relative to the project root, with `/`: the file's identity. */
+  path: string;
+  format: "agents_md" | "agents_override_md" | "claude_md" | "claude_folder_md" | "claude_local_md";
+  format_label: string;
+  /** The folder the file governs, relative to the root; empty for the whole project. */
+  folder: string;
+  bytes: number;
+  /** What including approves: it goes back with `setProjectInstruction`, and the Core refuses it once the file changed. */
+  fingerprint: string;
+  /**
+   * The text with secret-shaped values masked; hidden, control and direction characters stay in it as literal text such
+   * as `<U+202E>`. `null` only when the file could not be read.
+   */
+  preview: string | null;
+  secret_like: boolean;
+  hidden_characters: boolean;
+  state: InstructionState;
+  problem: InstructionProblem | null;
+  problem_text: string | null;
+}
+
+/** Somewhere the bounded look did not go. */
+export interface SkippedDto {
+  /** Relative to the project root; empty for the root. */
+  path: string;
+  reason:
+    | "link"
+    | "nested_repository"
+    | "unreadable_folder"
+    | "entry_limit"
+    | "folder_limit"
+    | "instruction_limit"
+    | "manifest_limit";
+  text: string;
+}
+
+/** A runtime and whether its Agents are given the included instruction files (only runtimes that take skills are). */
+export interface RuntimeContextDto {
+  runtime_id: string;
+  name: string;
+  takes_instructions: boolean;
+}
+
+/** The limits of the look, so the screen can say them. */
+export interface ProjectLimitsDto {
+  scan_depth: number;
+  scan_folders: number;
+  instruction_files: number;
+  instruction_kib: number;
+  delivered_instructions: number;
+}
+
+/** What `inspectProject` answers: one read-only look at the project's folder. */
+export interface ProjectInsightsDto {
+  project: ProjectDto;
+  access: ProjectAccess;
+  /** One line; set exactly while `access` is `denied`. */
+  access_reason: string | null;
+  repository: RepositoryDto;
+  stack: StackFindingDto[];
+  instructions: InstructionDto[];
+  skipped: SkippedDto[];
+  /** Why a Task cannot get a worktree of its own here; `null` when it can. */
+  isolation_blocker: string | null;
+  runtimes: RuntimeContextDto[];
+  /** Agents of the project: it cannot be removed while any exists (`project.in_use`). */
+  agents: number;
+  /** RFC 3339 */
+  scanned_at: string;
+  limits: ProjectLimitsDto;
+}
+
 /**
  * What the check of a CLI found. `ready`: installed, answering and signed in. `sign_in_required`: installed, not signed
  * in. `limited`: OpenCode with no provider signed in, only its free models work. `installed`: installed and answering,
@@ -711,6 +913,127 @@ export interface RuntimeSetupDto {
   /** An install job runs. */
   installing: boolean;
   runtimes: RuntimeSetupItemDto[];
+}
+
+/** One limit of a plan, as a CLI reports it (ADR 0042). */
+export interface UsageWindowDto {
+  /** The window's name from its length: `5h`, `Weekly`, `Monthly`, `3d`. */
+  label: string;
+  duration_minutes: number | null;
+  used_percent: number;
+  /** Exactly `100 - used_percent`. */
+  remaining_percent: number;
+  /** RFC 3339; `null` when the CLI gave no usable reset time. */
+  resets_at: string | null;
+}
+
+/** What a CLI counted it used in the last days; not a limit. */
+export interface UsageConsumptionDto {
+  period_days: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number | null;
+}
+
+/** What Cortex's agents on a runtime used since the Core started (ADR 0047), as the adapter reported each turn. */
+export interface AgentsUsageDto {
+  /** RFC 3339: when the sum started. */
+  since: string;
+  turns: number;
+  input_tokens: number;
+  output_tokens: number;
+  /** At list price, as the CLI computes it; `null` when a turn came without its cost. */
+  cost_usd: number | null;
+}
+
+/**
+ * One CLI's usage (ADR 0042). `checking`: nothing read yet. `available`: what the CLI reported, `windows` being empty
+ * when it reports no limits at all. `unavailable`: no real data, with the reason. Provider quotas are never estimated;
+ * the Kilo agent-request estimate is a separate count derived from completed Cortex agent turns.
+ */
+export interface RuntimeUsageDto {
+  runtime_id: string;
+  display_name: string;
+  /** A read of this CLI runs now. */
+  refreshing: boolean;
+  status: "checking" | "available" | "unavailable";
+  windows: UsageWindowDto[];
+  /** Exact remaining amount reported when its percentage denominator is unavailable. */
+  amounts: UsageAmountDto[];
+  plan: string | null;
+  consumption: UsageConsumptionDto | null;
+  /** Remaining Kilo Gateway credit balance, in USD. */
+  balance_usd: number | null;
+  /** Official account policy, distinct from the account's measured usage. */
+  policy: string | null;
+  /** RFC 3339: when what is shown was true. */
+  observed_at: string | null;
+  /** Older than the CLI keeps its readings fresh. */
+  stale: boolean;
+  /** Why the latest read failed, when the numbers are from an earlier one. */
+  note: string | null;
+  /** `unavailable`: why, what a person can do, and a command to copy. */
+  reason: string | null;
+  hint: string | null;
+  command: string | null;
+  /** `null` before the first turn of an agent on this runtime. */
+  agents: AgentsUsageDto | null;
+}
+
+/** What `usage_snapshot` answers: all registered CLI readers. */
+export interface UsageDto {
+  runtimes: RuntimeUsageDto[];
+}
+
+export interface UsageAmountDto {
+  label: string;
+  remaining: number;
+  resets_at: string | null;
+}
+
+/** How Cortex chooses among accounts (ADR 0059): the most quota left, or the weekly window that resets soonest. */
+export type AccountStrategy = "best" | "consume-first";
+
+export interface CliAccountSettingsDto {
+  auto_switch: boolean;
+  /** A window this spent, in %, makes Cortex look for another account. From 50 to 100. */
+  threshold_pct: number;
+  hysteresis_pct: number;
+  cooldown_seconds: number;
+  strategy: AccountStrategy;
+}
+
+/** One account of a CLI. Never a credential: the CLI keeps those in the account's own folder. */
+export interface CliAccountDto {
+  account_id: string;
+  runtime_id: string;
+  label: string;
+  /** The login the CLI already had, which Cortex neither signs in nor removes. */
+  default_login: boolean;
+  enabled: boolean;
+  auth_state: "signed_in" | "expired" | "signed_out" | "login_required" | "api_key" | "unknown";
+  email: string | null;
+  plan: string | null;
+  windows: UsageWindowDto[];
+  /** RFC 3339: when a spent account is back, else the next reset. */
+  resets_at: string | null;
+  checked_at: string | null;
+  quota_error: string | null;
+  /** `null` while the account can take work. */
+  unavailable_reason: string | null;
+  /** The account new sessions of its runtime start on while it has room. */
+  selected: boolean;
+  /** The account a session of its runtime would start on now. */
+  next: boolean;
+  agent_ids: string[];
+  pinned_agent_ids: string[];
+}
+
+export interface CliAccountsDto {
+  settings: CliAccountSettingsDto;
+  /** The runtimes accounts can be added to. */
+  runtimes: string[];
+  accounts: CliAccountDto[];
 }
 
 /** Where a hook or a behaviour applies; `target` names the project or Agent, `null` for `global`. */
@@ -856,7 +1179,7 @@ export interface SettingsDto {
 
 export type ApprovalRisk = "low" | "uncertain" | "high";
 export type ApprovalState = "pending" | "allowed" | "denied";
-export type ApprovalDecidedBy = "automatic" | "user" | "timeout" | "turn_ended" | "withdrawn";
+export type ApprovalDecidedBy = "automatic" | "user" | "timeout" | "turn_ended" | "withdrawn" | "role" | "yolo";
 
 /** A tool permission request of a running turn (S13.1). */
 export interface ApprovalDto {
@@ -899,3 +1222,481 @@ export interface PreferencesDto {
 }
 
 export type PreferencesUpdate = Omit<PreferencesDto, "remembered" | "logs_dir" | "default_workspace_missing">;
+
+/** The questions of the getting-started interview; the words of their options are in `onboarding/model.ts`. */
+export type OnboardingQuestion = "tools" | "project_kind" | "work_style";
+/** The three independent parts of the getting-started guide. */
+export type OnboardingPart = "interview" | "guide" | "notifications";
+/** `open`: not finished yet (never opened or left halfway). `skipped`: the person chose to leave it for later. */
+export type OnboardingPartState = "open" | "done" | "skipped";
+/**
+ * What the person did with a question; one they never reached has no entry. `skipped` says nothing; `answered` with
+ * no values is an answer ("none of these"), not a skip.
+ */
+export type OnboardingAnswer = { state: "skipped" } | { state: "answered"; values: string[] };
+
+/** The progress of the getting-started guide and the answers of its interview (WIT-28). */
+export interface OnboardingDto {
+  answers: Partial<Record<OnboardingQuestion, OnboardingAnswer>>;
+  parts: Record<OnboardingPart, OnboardingPartState>;
+  /** Something was answered, skipped or finished. */
+  started: boolean;
+  /** No part is open any more. */
+  finished: boolean;
+  /** `false` while `CORTEX_DATA_DIR` pins the workspace: the progress then lasts until the app closes. */
+  remembered: boolean;
+}
+
+/** One step through the guide; every one is idempotent. */
+export type OnboardingChange =
+  | { kind: "answer"; question: OnboardingQuestion; values: string[] }
+  | { kind: "skip_question"; question: OnboardingQuestion }
+  | { kind: "finish_part"; part: OnboardingPart }
+  | { kind: "skip_part"; part: OnboardingPart }
+  | { kind: "reopen_part"; part: OnboardingPart }
+  | { kind: "skip_all" }
+  | { kind: "reset" };
+
+// ------------------------------------------------------------ collaboration --
+
+/** How an Agent stands in the collaboration of its project (WIT-22). */
+/** `orchestrator` reaches Cortex through the MCP tools, so it has nothing to join; it is reachable while it runs. */
+export type CollaborationStanding =
+  | "joined"
+  | "needs_restart"
+  | "not_running"
+  | "unsupported"
+  | "terminal"
+  | "orchestrator";
+
+/** The latest snapshot of a project (ADR 0043): its folder, compressed before its first session or before a restore. */
+export interface SnapshotDto {
+  project_id: string;
+  project_name: string;
+  snapshot_id: string;
+  taken_at: string;
+  reason: "session" | "restore";
+  files: number;
+  bytes: number;
+}
+
+/** What a restore did to one project; `failed` lists the first files it could not replace or delete. */
+export interface RestoredProjectDto {
+  project_id: string;
+  project_name: string;
+  taken_at: string;
+  restored: number;
+  removed: number;
+  failed: string[];
+}
+
+/** An Agent of the project and what can be done with it. */
+export interface ParticipantDto {
+  agent_id: string;
+  display_name: string;
+  runtime_id: string;
+  state: AgentState;
+  standing: CollaborationStanding;
+  /** Running and joined: a message to it will be read. */
+  can_message: boolean;
+  /** Running, on a runtime that runs Tasks. */
+  can_delegate: boolean;
+}
+
+export type DelegationState = "waiting" | "running" | "completed" | "awaiting_approval" | "failed" | "cancelled";
+
+/** An Agent asked another for a Task; the Task shows in the Tasks screen like any other. */
+export interface DelegationDto {
+  delegation_id: string;
+  from_agent_id: string;
+  from_name: string;
+  to_agent_id: string;
+  to_name: string;
+  title: string;
+  state: DelegationState;
+  objective_id: string;
+  task_id: string;
+  /** What the delegate wrote: data from another agent, never an instruction. */
+  answer: string | null;
+  reason: string | null;
+  created_at: string;
+  outcome_delivered_at: string | null;
+}
+
+/** A message of the project's channel; `preview` is the start of its text. */
+export interface CollaborationMessageDto {
+  message_id: string;
+  sequence: number;
+  from_kind: "user" | "core" | "agent";
+  from_agent_id: string | null;
+  to_agent_id: string;
+  kind: "status" | "request" | "response";
+  state: "PENDING" | "ACKED" | "EXPIRED";
+  preview: string;
+  sent_at: string;
+}
+
+/**
+ * The collaboration of one project. `problem` says why it cannot work now: `collaboration.mcp_off` (the MCP server is
+ * off) or `collaboration.cli_missing` (the `cortex` command is not next to the app).
+ */
+export interface CollaborationDto {
+  project_id: string;
+  enabled: boolean;
+  problem: { code: string; message: string } | null;
+  skill_name: string;
+  skill_version: string;
+  participants: ParticipantDto[];
+  /** Newest first. */
+  delegations: DelegationDto[];
+  /** Newest first. */
+  messages: CollaborationMessageDto[];
+}
+
+/**
+ * A post of the main group (WIT-47): the chat the person shares with every agent. A mirrored direct message between
+ * two agents has `to_agent_id` set.
+ */
+export interface GroupPostDto {
+  sequence: number;
+  author_kind: "user" | "agent";
+  author_agent_id: string | null;
+  author_name: string;
+  to_agent_id: string | null;
+  to_name: string | null;
+  text: string;
+  /** Agent ids the text mentions as `@Name`. */
+  mentions: string[];
+  /** The files and tasks it points at. */
+  references: ReferenceDto[];
+  /** The clip the person recorded it from (WIT-48); absent for a typed post. */
+  voice?: VoiceClipDto;
+  at: string;
+}
+
+/** A voice clip kept with a message (WIT-48): it plays back in the chat; the agents get the text only. */
+export interface VoiceClipDto {
+  id: string;
+  duration_ms: number;
+}
+
+/** How dictation works now (WIT-48): local Whisper, Windows speech recognition (its fallback) or none. */
+export interface SpeechStatusDto {
+  engine: "whisper" | "windows" | "none";
+  installing: boolean;
+  install_done: number;
+  install_total: number;
+  /** Why the last install of Whisper failed, until the next one starts. */
+  install_error: ErrorDto | null;
+}
+
+/** A file of a project or a task a message points at, as it is sent: the Core checks it exists. */
+export type ReferenceInput = { kind: "file"; project_id: string; path: string } | { kind: "task"; task_id: string };
+
+/** A reference as the Core shows it now. */
+export type ReferenceDto = ReferenceInput & {
+  /** A file's path, or a task's title. */
+  label: string;
+  /** A file's project, or a task's status. */
+  detail: string;
+  /** The file's project or the task is gone. */
+  missing: boolean;
+};
+
+/** A file of a project a message can point at (`@`). */
+export interface FileMatchDto {
+  project_id: string;
+  project_name: string;
+  /** Relative to the project's root, `/`-separated. */
+  path: string;
+}
+
+/** One read of the main group, oldest first. */
+export interface GroupReadDto {
+  posts: GroupPostDto[];
+  /** More posts follow the last one returned. */
+  more: boolean;
+}
+
+/** A provider a person can sign in with (Session 02, WIT-32). */
+export type ProviderId = "google" | "github";
+
+/** A sign-in method linked to the Cortex account. */
+export interface LinkedIdentityDto {
+  id: string;
+  provider: ProviderId;
+  email: string | null;
+}
+
+/**
+ * The Cortex account as the window sees it: who is signed in and with what, never a token. `remembered` is false when
+ * this computer cannot keep the sign-in safely (it lasts until Cortex closes); `expired` says a saved sign-in ran out
+ * and was cleared. Signing in never connects GitHub repositories: that is a separate connection (`GitHubDto`).
+ */
+export interface AccountDto {
+  state: "signed_out" | "signed_in";
+  remembered: boolean;
+  expired: boolean;
+  profile: {
+    displayName: string | null;
+    email: string | null;
+    identities: LinkedIdentityDto[];
+  } | null;
+}
+
+/** The GitHub connection (Session 06, ADR 0041): a different authorization from the account. Never a token. */
+export interface GitHubDto {
+  state: "not_connected" | "connected" | "expired";
+  login: string | null;
+  /** Whether the authorization is kept for the next run. */
+  remembered: boolean;
+  /** The GitHub App permissions a connection uses; what the consent shows. */
+  permissions: GitHubPermissionDto[];
+  /** A connection never writes to GitHub. */
+  writes: boolean;
+  /** Where the person revokes the authorization at GitHub. */
+  revoke_url: string;
+}
+
+export interface GitHubPermissionDto {
+  name: string;
+  level: string;
+}
+
+/** What the person does at GitHub to finish a connection; shown only while waiting. */
+export interface ConnectPromptDto {
+  user_code: string;
+  verification_uri: string;
+  /** Unix milliseconds. */
+  expires_at: number;
+}
+
+/** A page of GitHub the Core opens by name. */
+export type GitHubPage = "install" | "revoke";
+
+export interface RemoteRepositoryDto {
+  id: number;
+  /** `owner/name`. */
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+  html_url: string;
+}
+
+export interface RepositoryListDto {
+  repositories: RemoteRepositoryDto[];
+  /** Installations of the App the person can use; 0 means it is not installed anywhere yet. */
+  installations: number;
+  /** There were more repositories than Cortex lists. */
+  truncated: boolean;
+}
+
+export interface RemoteBranchDto {
+  name: string;
+  /** The full id of the branch's tip on GitHub. */
+  head: string;
+}
+
+export interface BranchListDto {
+  branches: RemoteBranchDto[];
+  truncated: boolean;
+}
+
+/** The repository and branch a project follows on GitHub. */
+export interface GitHubLinkDto {
+  repository_id: number;
+  full_name: string;
+  branch: string;
+}
+
+export type RemoteCheckState = "not_linked" | "not_connected" | "same" | "differs" | "no_local_commit" | "failed";
+
+/** What GitHub says about the linked branch, apart from what Git says locally. */
+export interface RemoteCheckDto {
+  state: RemoteCheckState;
+  /** The full id of the branch's tip on GitHub, set while the check worked. */
+  head: string | null;
+  /** Why the check failed, set exactly while `state` is `failed`. */
+  error: ErrorDto | null;
+}
+
+/** A project's link and both sources of truth: Git for the working tree, GitHub for the remote branch. */
+export interface ProjectGitHubDto {
+  link: GitHubLinkDto | null;
+  local_branch: string | null;
+  /** The short id of the local `HEAD`. */
+  local_head: string | null;
+  local_error: ErrorDto | null;
+  remote: RemoteCheckDto;
+}
+
+export type ChangeKind =
+  | "added"
+  | "modified"
+  | "deleted"
+  | "renamed"
+  | "copied"
+  | "type_changed"
+  | "untracked"
+  | "conflicted";
+
+export interface ChangedFileDto {
+  /** Relative to the top of the repository; what a diff is asked with. */
+  path: string;
+  /** `path` with every control or hidden character shown as `?`. */
+  display_path: string;
+  original_path: string | null;
+  kind: ChangeKind;
+  staged: boolean;
+  unstaged: boolean;
+}
+
+/** The working tree as Git reports it now. */
+export interface RepositoryChangesDto {
+  branch: string | null;
+  detached: boolean;
+  upstream: string | null;
+  ahead: number | null;
+  behind: number | null;
+  head: string | null;
+  files: ChangedFileDto[];
+  /** More files changed than the list holds, or Git's answer was cut. */
+  truncated: boolean;
+  clean: boolean;
+}
+
+export interface CommitDto {
+  id: string;
+  short_id: string;
+  author: string;
+  /** ISO 8601. */
+  date: string;
+  subject: string;
+}
+
+/** The diff of one file, cleaned and bounded: for the person's screen only. */
+export interface FileDiffDto {
+  path: string;
+  lines: string[];
+  truncated: boolean;
+  binary: boolean;
+  /** Something shaped like a secret was replaced by `[REDACTED]`. */
+  secrets_masked: boolean;
+}
+
+/** Ponytail for one runtime (WIT-59, ADR 0058), as that runtime's files show it. */
+export interface PonytailRuntimeDto {
+  runtime_id: string;
+  display_name: string;
+  /** `plugin` (with hooks, or injecting the rules itself), `skills` (no hooks) or `hooks` (Cursor). */
+  mechanism: "plugin" | "skills" | "hooks";
+  installed: boolean;
+  enabled: boolean;
+  version: string | null;
+  /** `none`: the mechanism has no hooks. `untrusted`: a person must trust them (Codex /hooks). */
+  hooks: "none" | "active" | "untrusted" | "node_missing";
+  /** Why the state could not be read. */
+  problem: string | null;
+  /** Claude Code's install scopes (`user`, `project <path>`…), each marked `(disabled)` when off. */
+  scopes: string[];
+  manual_install: string;
+  /** Cortex has the runtime CLI's commands for what is missing now: install, update or turn on. */
+  can_install: boolean;
+  /** The runtime's CLI was found by the last check. */
+  present: boolean;
+  outdated: boolean;
+  task: { state: "queued" | "installing" | "installed" | "failed" | "cancelled"; message: string | null } | null;
+}
+
+export interface LedgerTotalsDto {
+  tasks: number;
+  cost_usd: number;
+  turns: number;
+  agent_minutes: number;
+  tokens_total: number;
+  tokens_output: number;
+  last_started: string | null;
+}
+
+export interface LedgerTaskDto {
+  key: string;
+  started: string;
+  project: string;
+  name: string;
+  cost_usd: number;
+  turns: number;
+  agent_minutes: number;
+  tokens_total: number;
+  tokens_output: number;
+  tests: string;
+  level: string;
+  model: string;
+}
+
+/** Ponytail on this machine: per runtime, the band ledger and the mode. Read from files, never estimated. */
+export interface PonytailViewDto {
+  state: "working" | "incomplete" | "not_installed" | "integration_error";
+  /** The version Cortex installs. */
+  version: string;
+  runtimes: PonytailRuntimeDto[];
+  active_mode: string | null;
+  default_mode: string;
+  ledger: {
+    dir: string;
+    found: boolean;
+    totals: LedgerTotalsDto;
+    projects: { project: string; totals: LedgerTotalsDto }[];
+    recent: LedgerTaskDto[];
+    problems: string[];
+  };
+  installing: boolean;
+}
+
+/** An open session of the Obscura browser (WIT-59). Times are Unix milliseconds. */
+export interface BrowserSessionDto {
+  session_id: string;
+  agent_id: string;
+  pid: number;
+  started_at: number;
+  last_used_at: number;
+  url: string | null;
+  calls: number;
+}
+
+/** The Obscura browser Cortex manages, its last install and its sessions. */
+export interface BrowserViewDto {
+  install: { installed: boolean; version: string; sha256: string; dir: string; executable: string | null };
+  task: {
+    state: "downloading" | "installed" | "failed" | "cancelled";
+    done_bytes: number;
+    total_bytes: number;
+    message: string | null;
+  } | null;
+  sessions: BrowserSessionDto[];
+  max_sessions: number;
+  idle_minutes: number;
+  installing: boolean;
+}
+
+/** A hook of an agent CLI (Claude Code, Codex, Cursor, Gemini), from its own settings file (WIT-61). */
+export interface CliHookDto {
+  id: string;
+  /** The runtime id whose CLI reads the file: `claude-code`, `codex`, `cursor`, `antigravity`. */
+  runtime: string;
+  /** The Project the file belongs to; `null` for the person's global file. */
+  project: string | null;
+  file: string;
+  event: string;
+  matcher: string | null;
+  commands: string[];
+  /** Off: Cortex keeps the entry out of the file until it is turned on again. */
+  enabled: boolean;
+  /** The entry as the file holds it, as JSON. */
+  preview: string;
+}
+
+export interface CliHooksDto {
+  hooks: CliHookDto[];
+  /** Files that could not be read. */
+  problems: { file: string; problem: string }[];
+}

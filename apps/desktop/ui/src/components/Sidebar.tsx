@@ -1,171 +1,195 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import {
+  Bot,
+  ChartPie,
+  ChevronsUpDown,
+  FolderGit2,
+  History,
+  ListTodo,
+  MessageSquareHeart,
+  MessagesSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ScrollText,
+  Settings,
+  ShieldCheck,
+  Sparkles,
+  Webhook,
+  type LucideIcon,
+} from "lucide-react";
 
 import type { CoreStatusDto } from "../api/types";
 import logoUrl from "../assets/logo.png";
-import { NOT_AVAILABLE } from "../notAvailable";
+import { AREAS, PAGE_LABELS, isSettingsPage, pendingLabel, type AreaSpec, type PageId } from "../navigation";
+import { CHATS_VISITED_KEY, markSeen, seen } from "../whatsNew";
 import { AccountMenu } from "./AccountMenu";
 import styles from "./Sidebar.module.css";
 
-const ICONS: Record<string, string> = {
-  Agents: "M8 3.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5zM3 13.5c0-3 2-4.5 5-4.5s5 1.5 5 4.5",
-  Tasks: "M4.5 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM5.5 8l2 2l3-4",
-  Context: "M2.5 4h11M2.5 8h11M2.5 12h7",
-  Processes:
-    "M4 3h8a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 12 13H4a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 4 3zM5 7l2 1.5L5 10M8.5 10.5h2.5",
-  Runtimes: "M8 2.5l5.5 3l-5.5 3l-5.5-3zM2.5 8.5l5.5 3l5.5-3M2.5 11l5.5 3l5.5-3",
-  Resources: "M2.5 2.5h4.5v4.5h-4.5zM9 2.5h4.5v4.5h-4.5zM2.5 9h4.5v4.5h-4.5zM9 9h4.5v4.5h-4.5z",
-  Events: "M6.5 4h7M6.5 8h7M6.5 12h7M2.5 4h.01M2.5 8h.01M2.5 12h.01",
-  MCP: "M4 6a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM12 6a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM6 8h4",
-  Tools:
-    "M2.5 5h11M2.5 11h11M6 3.4a1.6 1.6 0 1 0 0 3.2a1.6 1.6 0 1 0 0-3.2zM10 9.4a1.6 1.6 0 1 0 0 3.2a1.6 1.6 0 1 0 0-3.2z",
-  Skills: "M9 2.5L4 9h4l-1 4.5L12 7H8z",
-  Hooks: "M6 3v6a3 3 0 1 0 6 0V8M4.5 3h3",
-  Behaviours:
-    "M4 3a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3zM4 6v4M4 10a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3zM12 3a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3zM12 6c0 3-4 2-8 4",
-  Approvals: "M8 2.5l5 2v3.5c0 3-2.2 5-5 6c-2.8-1-5-3-5-6V4.5zM5.8 8l1.6 1.6L10.5 6.5",
+/** The symbol of each page: what a person finds it by when the sidebar is a rail of icons. */
+export const PAGE_ICONS: Partial<Record<PageId, LucideIcon>> = {
+  "workspace/agents": Bot,
+  "chats/main": MessagesSquare,
+  "workspace/tasks": ListTodo,
+  "workspace/usage": ChartPie,
+  "workspace/projects": FolderGit2,
+  "control/approvals": ShieldCheck,
+  "extensions/skills": Sparkles,
+  "extensions/hooks": Webhook,
+  "extensions/behaviours": ScrollText,
 };
 
-const SECTIONS: { label: string; items: string[] }[] = [
-  { label: "CORE", items: ["Agents", "Tasks", "Approvals", "Context"] },
-  { label: "SYSTEM", items: ["Processes", "Runtimes", "Resources", "Events"] },
-  { label: "EXTENSIONS", items: ["MCP", "Tools"] },
-  { label: "GLOBALS", items: ["Skills", "Hooks", "Behaviours"] },
-];
+/** Under this width the sidebar is a rail of icons, whatever the person chose (ADR 0054). */
+export const NARROW_WIDTH = 900;
 
-export type Screen =
-  | "agents"
-  | "tasks"
-  | "approvals"
-  | "processes"
-  | "runtimes"
-  | "mcp"
-  | "skills"
-  | "hooks"
-  | "behaviours"
-  | "settings";
+function useNarrowWindow(): boolean {
+  const [narrow, setNarrow] = useState(() => window.innerWidth < NARROW_WIDTH);
+  useEffect(() => {
+    const measure = () => setNarrow(window.innerWidth < NARROW_WIDTH);
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+  return narrow;
+}
 
-/** Only these items have a screen; the others are placeholders until their Core part exists. */
-const SCREENS: Record<string, Screen> = {
-  Agents: "agents",
-  Tasks: "tasks",
-  Approvals: "approvals",
-  Processes: "processes",
-  Runtimes: "runtimes",
-  MCP: "mcp",
-  Skills: "skills",
-  Hooks: "hooks",
-  Behaviours: "behaviours",
-};
-
-export const CONFIG_SECTIONS: { screen: Screen; label: string }[] = [
-  { screen: "settings", label: "General" },
-  { screen: "mcp", label: "MCP" },
-  { screen: "skills", label: "Skills" },
-  { screen: "hooks", label: "Hooks" },
-  { screen: "behaviours", label: "Behaviours" },
-];
-
-export function isConfigScreen(screen: Screen): boolean {
-  return CONFIG_SECTIONS.some((section) => section.screen === screen);
+/** A count of things waiting for the user. The space keeps the button's name readable: "Control 2 pending ...". */
+function Badge({ count, what }: { count: number; what: string }) {
+  if (count === 0) return null;
+  return (
+    <>
+      {" "}
+      <span className={styles.badge} role="img" aria-label={pendingLabel(count, what)}>
+        {count}
+      </span>
+    </>
+  );
 }
 
 interface SidebarProps {
   core: CoreStatusDto;
-  screen: Screen;
-  onNavigate: (screen: Screen) => void;
-  /** Remote MCP authorization requests waiting for the user; the MCP item shows the count while it is not zero. */
-  pendingAuthorizations?: number;
-  /** Permission requests waiting for the user (S13.1); the Approvals item shows the count while it is not zero. */
+  /** The page on screen: it is marked. */
+  page: PageId;
+  /** Opens one page, or Settings over it. */
+  onNavigate: (page: PageId) => void;
+  /** Permission requests and task verifications waiting for the user; Control shows the count while it is not zero. */
   pendingApprovals?: number;
   /** Opens the workspace switch (ADR 0017); without it the WORKSPACE has no button. */
   onSwitchWorkspace?: () => void;
+  /** Opens the question that restores the projects to their latest snapshot (ADR 0043); without it there is no button. */
+  onRestoreSnapshot?: () => void;
   /** Opens the feedback form. Without it the footer offers no feedback button. */
   onSendFeedback?: () => void;
+  /** The beta participant's name for the account row while no one is signed in; a dash while it is not known. */
+  accountName?: string | null;
+  /** Only the icons show, so the page beside it has the room. */
+  collapsed?: boolean;
+  /** Collapses or expands it (also Ctrl+B). Without it there is no button for that. */
+  onToggleCollapsed?: () => void;
 }
 
+/** The one navigation of the window (ADR 0054, WIT-61): every page in reach, one click away. */
 export function Sidebar({
   core,
-  screen,
+  page,
   onNavigate,
-  pendingAuthorizations = 0,
   pendingApprovals = 0,
   onSwitchWorkspace,
+  onRestoreSnapshot,
   onSendFeedback,
+  accountName,
+  collapsed = false,
+  onToggleCollapsed,
 }: SidebarProps) {
   const ready = core.phase === "READY";
-  const [closed, setClosed] = useState<Record<string, boolean>>({});
+  const narrow = useNarrowWindow();
+  const rail = collapsed || narrow;
+  const list = useRef<HTMLDivElement>(null);
+
+  // Ctrl+B collapses and expands. Fields and terminals keep their own Ctrl+B (the agent CLIs use it).
+  const toggle = useRef(onToggleCollapsed);
+  toggle.current = onToggleCollapsed;
+  useEffect(() => {
+    if (narrow) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.repeat) return;
+      if (event.key.toLowerCase() !== "b" || event.defaultPrevented || !toggle.current) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("input, textarea, select, [contenteditable], .xterm")) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      toggle.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [narrow]);
+
+  /** Up and down walk the pages; Tab keeps its order. */
+  const onListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const item = (event.target as Element).closest<HTMLButtonElement>("[data-nav-item]");
+    if (!item) return;
+    const items = [...list.current!.querySelectorAll<HTMLButtonElement>("[data-nav-item]")];
+    const at = items.indexOf(item);
+    const move: Record<string, HTMLButtonElement | undefined> = {
+      ArrowDown: items[at + 1],
+      ArrowUp: items[at - 1],
+      Home: items[0],
+      End: items[items.length - 1],
+    };
+    if (!(event.key in move)) return;
+    move[event.key]?.focus();
+    event.preventDefault();
+  };
+
+  // The counts only inform: opening a page decides nothing.
+  const waiting: Partial<Record<PageId, [number, string]>> = { "control/approvals": [pendingApprovals, "approval"] };
+  // Chats is new (WIT-48): marked until it is opened once.
+  const [chatsNew, setChatsNew] = useState(() => !seen(CHATS_VISITED_KEY));
+  useEffect(() => {
+    if (page === "chats/main" && chatsNew) {
+      markSeen(CHATS_VISITED_KEY);
+      setChatsNew(false);
+    }
+  }, [page, chatsNew]);
+
+  const collapseLabel = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  const sections = (AREAS as readonly AreaSpec[]).filter((area) => area.id !== "settings");
+
   return (
-    <nav className={styles.sidebar} aria-label="Primary">
+    <nav className={`${styles.sidebar} ${rail ? styles.collapsed : ""}`} data-rail={rail ? "" : undefined} aria-label="Primary">
       {/* The left end of the title bar: it drags the window. */}
       <div className={styles.brand} data-tauri-drag-region="deep">
         <img className={styles.mark} src={logoUrl} alt="" />
         <span className={styles.wordmark}>CORTEX</span>
       </div>
-      <div className={styles.sections}>
-        {SECTIONS.map((section) => (
-          <div key={section.label}>
-            <button
-              type="button"
-              className={styles.sectionLabel}
-              aria-expanded={!closed[section.label]}
-              onClick={() => setClosed((prev) => ({ ...prev, [section.label]: !prev[section.label] }))}
-            >
-              {section.label}
-            </button>
-            {closed[section.label] ? null : section.items.map((name) => {
-              const target = SCREENS[name];
-              const available = target !== undefined;
-              const current = target === screen;
+      <div className={styles.sections} ref={list} onKeyDown={onListKeyDown}>
+        {sections.map((area) => (
+          <div key={area.id} data-group={area.id} className={styles.group} role="group" aria-label={area.label}>
+            <span className={styles.sectionTitle} aria-hidden="true">
+              {area.label}
+            </span>
+            {area.pages.map((target) => {
+              const Icon = PAGE_ICONS[target]!;
+              const label = PAGE_LABELS[target];
+              const isNew = target === "chats/main" && chatsNew;
+              const count = waiting[target];
               return (
                 <button
-                  key={name}
+                  key={target}
                   type="button"
-                  className={`${styles.item} ${current ? styles.selected : available ? styles.link : styles.unavailable}`}
-                  aria-current={current ? "page" : undefined}
-                  // Really disabled, so it takes no click and says so (QA-009).
-                  disabled={!available}
-                  title={available ? undefined : NOT_AVAILABLE}
-                  onClick={available ? () => onNavigate(target) : undefined}
+                  className={`${styles.item} ${target === page ? styles.selected : ""}`}
+                  aria-current={target === page ? "page" : undefined}
+                  data-nav-item
+                  data-tour={target}
+                  title={rail ? (isNew ? `${label} (new)` : label) : undefined}
+                  onClick={() => onNavigate(target)}
                 >
-                  <svg
-                    className={styles.icon}
-                    width="14"
-                    height="14"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d={ICONS[name]} />
-                  </svg>
-                  <span>{name}</span>
-                  {name === "MCP" && pendingAuthorizations > 0 ? (
-                    <>
-                      {/* The space keeps the name of the button readable: "MCP 2 pending ...". */}{" "}
-                      <span
-                        className={styles.badge}
-                        role="img"
-                        aria-label={`${pendingAuthorizations} pending authorization ${pendingAuthorizations === 1 ? "request" : "requests"}`}
-                      >
-                        {pendingAuthorizations}
-                      </span>
-                    </>
+                  <Icon size={16} strokeWidth={1.75} className={styles.icon} aria-hidden="true" />
+                  <span className={styles.label}>{label}</span>
+                  {isNew ? (
+                    <span className={styles.newTag} aria-hidden="true">
+                      New
+                    </span>
                   ) : null}
-                  {name === "Approvals" && pendingApprovals > 0 ? (
-                    <>
-                      {" "}
-                      <span
-                        className={styles.badge}
-                        role="img"
-                        aria-label={`${pendingApprovals} pending approval ${pendingApprovals === 1 ? "request" : "requests"}`}
-                      >
-                        {pendingApprovals}
-                      </span>
-                    </>
-                  ) : null}
+                  {count ? <Badge count={count[0]} what={count[1]} /> : null}
                 </button>
               );
             })}
@@ -175,91 +199,86 @@ export function Sidebar({
       <div className={styles.footer}>
         <button
           type="button"
-          className={styles.settings}
-          aria-label="Settings"
-          title="Settings"
-          aria-current={screen === "settings" ? "page" : undefined}
-          onClick={() => onNavigate("settings")}
+          className={`${styles.item} ${isSettingsPage(page) ? styles.selected : ""}`}
+          data-tour="area-settings"
+          title={rail ? "Settings" : undefined}
+          onClick={() => onNavigate("settings/general")}
         >
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.3"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M6.6 3.41L7 1.68L9 1.68L9.4 3.41L10.25 3.76L11.76 2.82L13.18 4.24L12.24 5.75L12.59 6.6L14.32 7L14.32 9L12.59 9.4L12.24 10.25L13.18 11.76L11.76 13.18L10.25 12.24L9.4 12.59L9 14.32L7 14.32L6.6 12.59L5.75 12.24L4.24 13.18L2.82 11.76L3.76 10.25L3.41 9.4L1.68 9L1.68 7L3.41 6.6L3.76 5.75L2.82 4.24L4.24 2.82L5.75 3.76ZM10.2 8a2.2 2.2 0 1 0 -4.4 0a2.2 2.2 0 1 0 4.4 0" />
-          </svg>
+          <Settings size={16} strokeWidth={1.75} className={styles.icon} aria-hidden="true" />
+          <span className={styles.label}>Settings</span>
         </button>
-        {onSendFeedback ? (
-          <button
-            type="button"
-            className={styles.settings}
-            aria-label="Send feedback"
-            title="Send feedback"
-            onClick={onSendFeedback}
-          >
-            <svg
-              width="18"
-              height="18"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.3"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M3 3h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5V11H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" />
-            </svg>
-          </button>
-        ) : null}
-        <div className={styles.workspace}>
-          <div className={styles.workspaceHead}>
-            <span className={styles.footerLabel}>WORKSPACE</span>
-            <span className={styles.status} role="group" aria-label="Core status">
-              <span className={`${styles.dot} ${ready ? styles.dotReady : ""}`} aria-hidden="true" />
-              <span>{core.phase ? core.phase.toLowerCase() : "—"}</span>
-              <span className={styles.version}>v{core.version}</span>
-            </span>
-          </div>
-          {onSwitchWorkspace ? (
-            // The whole row opens the switch, so the path keeps the width of the sidebar.
+        <div className={styles.footerActions}>
+          {onSendFeedback ? (
+            <button type="button" className={styles.action} aria-label="Send feedback" title="Send feedback" onClick={onSendFeedback}>
+              <MessageSquareHeart size={16} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          ) : null}
+          {onRestoreSnapshot ? (
             <button
               type="button"
-              className={styles.workspaceSwitch}
-              aria-label={`Switch workspace: ${core.data_dir_display ?? "—"}`}
-              onClick={onSwitchWorkspace}
+              className={styles.action}
+              aria-label="Restore snapshot"
+              title="Restore snapshot: put the projects back as they were before their latest session"
+              onClick={onRestoreSnapshot}
             >
+              <History size={16} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          ) : null}
+          {onToggleCollapsed && !narrow ? (
+            <button
+              type="button"
+              className={`${styles.action} ${styles.toggle}`}
+              aria-label={collapseLabel}
+              aria-expanded={!collapsed}
+              aria-keyshortcuts="Control+B"
+              title={`${collapseLabel} (Ctrl+B)`}
+              onClick={onToggleCollapsed}
+            >
+              {collapsed ? (
+                <PanelLeftOpen size={16} strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <PanelLeftClose size={16} strokeWidth={1.75} aria-hidden="true" />
+              )}
+            </button>
+          ) : null}
+        </div>
+        <div className={styles.footerBase}>
+          <div className={styles.workspace}>
+            <div className={styles.workspaceHead}>
+              <span className={styles.footerLabel}>WORKSPACE</span>
+              <span
+                className={styles.status}
+                role="group"
+                aria-label="Core status"
+                title={rail ? `Core ${core.phase ? core.phase.toLowerCase() : "—"}` : undefined}
+              >
+                <span className={`${styles.dot} ${ready ? styles.dotReady : ""}`} aria-hidden="true" />
+                <span className={styles.statusText}>{core.phase ? core.phase.toLowerCase() : "—"}</span>
+                <span className={`${styles.statusText} ${styles.version}`}>v{core.version}</span>
+              </span>
+            </div>
+            {onSwitchWorkspace ? (
+              // The whole row opens the switch, so the path keeps the width of the sidebar.
+              <button
+                type="button"
+                className={styles.workspaceSwitch}
+                aria-label={`Switch workspace: ${core.data_dir_display ?? "—"}`}
+                title={rail ? `Switch workspace: ${core.data_dir_display ?? "—"}` : undefined}
+                onClick={onSwitchWorkspace}
+              >
+                <span className={styles.path} title={core.data_dir ?? undefined}>
+                  {core.data_dir_display ?? "—"}
+                </span>
+                <ChevronsUpDown size={12} className={styles.selector} aria-hidden="true" />
+              </button>
+            ) : (
               <span className={styles.path} title={core.data_dir ?? undefined}>
                 {core.data_dir_display ?? "—"}
               </span>
-              <svg
-                className={styles.selector}
-                width="12"
-                height="12"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M5 6l3-3l3 3M5 10l3 3l3-3" />
-              </svg>
-            </button>
-          ) : (
-            <span className={styles.path} title={core.data_dir ?? undefined}>
-              {core.data_dir_display ?? "—"}
-            </span>
-          )}
+            )}
+          </div>
+          <AccountMenu name={accountName ?? null} onOpenSettings={() => onNavigate("settings/account")} />
         </div>
-        <AccountMenu />
       </div>
     </nav>
   );

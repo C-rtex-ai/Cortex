@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,7 @@ use cortex_domain::conversation::Conversation;
 use cortex_domain::error::{CortexError, ErrorCategory};
 use cortex_domain::event::{Event, EventSubscriber, event_types};
 use cortex_domain::execution::Execution;
+use cortex_domain::feed::{FeedEntry, FeedSender};
 use cortex_domain::handoff::{
     self, ArtifactState, Checked, Context, Handoff, HandoffOutcome, OutputSealer, render_context,
 };
@@ -41,7 +42,9 @@ use cortex_domain::orchestrator::Orchestrator;
 use cortex_domain::permission::Action;
 use cortex_domain::ports::{
     ClockPort, IdPort, LogLevel, LogPort, LogRecord, ProjectRepository, RuntimeRegistryPort,
+    TranscriptStore,
 };
+use cortex_domain::redaction::Redactor;
 use cortex_domain::routing::{self, Exclusion, RoutingDecision};
 use cortex_domain::runtime::{ProcessStrategy, RuntimeCapabilities, RuntimeSession};
 use cortex_domain::scheduler::{Assignment, Candidate, Decision, ParallelLimits, schedule};
@@ -56,10 +59,13 @@ use cortex_domain::verification::{Approver, parse_note};
 use cortex_domain::workspace::{Workspace, WorkspacePort};
 
 use crate::CortexApi;
+use crate::accounts::Accounts;
 use crate::agent::project_not_found;
 use crate::context::CallContext;
+use crate::feed::keep;
 use crate::messages::InboxNotifier;
 use crate::model_routing::ModelRouting;
+use crate::runtime_errors;
 use crate::runtimes::{HealthState, RuntimeHealthBoard};
 use crate::settings::offered_models;
 use crate::verification::{Run, Verifications, snapshot};
@@ -165,13 +171,41 @@ impl CortexApi {
         self.create_objective_as(&CallContext::DESKTOP, request)
     }
 
-    /// `create_objective` for `context`, a write action.
+    /// `create_objective` for `context`, a write action. An Orchestrator plans
+    /// in its own project only (ADR 0055); another reads as not found.
     pub fn create_objective_as(
         &self,
         context: &CallContext,
         request: CreateObjectiveRequest,
     ) -> Result<ObjectiveView, CortexError> {
         self.run_use_case_as(context, Action::CreateObjective, |correlation_id| {
+            if context.is_orchestrator()
+                && self.read_scope(context, correlation_id)?.as_ref() != Some(&request.project_id)
+            {
+                return Err(project_not_found(&request.project_id, correlation_id));
+            }
+            // An orchestrator researches itself (WIT-58): it reads the project,
+            // the code graph and the web; a task is work that changes or
+            // verifies the project, never research handed to a worker.
+            if context.is_orchestrator()
+                && request.tasks.iter().any(|task| {
+                    task.task_type
+                        .as_deref()
+                        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("analysis"))
+                })
+            {
+                return Err(CortexError::new(
+                    "orchestrator.research_yourself",
+                    ErrorCategory::User,
+                    "An orchestrator does its research itself and never plans an analysis task",
+                    correlation_id,
+                )
+                .with_remediation(
+                    "Read the project, query the code graph (graph_query, graph_explain, \
+                     graph_affected) and search the web yourself, then plan only the tasks that \
+                     change or verify the project.",
+                ));
+            }
             self.create_objective_in(context, request, correlation_id)
         })
     }
@@ -218,6 +252,7 @@ impl CortexApi {
             // (TODO 11.3); the Task's own `max_retries` is more specific.
             let policy = self
                 .behaviors
+                .current()
                 .resolve(Some(&request.project_id), task.assigned_agent_id.as_ref())
                 .retry_policy();
             tasks.push(TaskDraft {
@@ -260,6 +295,24 @@ impl CortexApi {
             &conversation,
             correlation_id,
         )?;
+        // The plan and its Tasks are read back from the store before anyone
+        // acts on them (WIT-58): agents are released only for what is kept.
+        let stored = self
+            .orchestrator
+            .get(objective.objective_id(), correlation_id)?;
+        if stored.tasks().len() != objective.tasks().len() {
+            return Err(CortexError::new(
+                "objective.not_persisted",
+                ErrorCategory::Internal,
+                format!(
+                    "Objective {} was stored with {} of its {} tasks",
+                    objective.objective_id(),
+                    stored.tasks().len(),
+                    objective.tasks().len()
+                ),
+                correlation_id,
+            ));
+        }
         self.log.log(
             LogRecord::new(
                 LogLevel::Info,
@@ -858,13 +911,16 @@ impl CortexApi {
             &self.sessions,
             self.runtimes.as_ref(),
             &self.runtime_health,
+            &self.accounts,
+            self.clock.now(),
+            correlation_id,
         );
         let waiting = schedule(
             objectives,
             &candidates,
             self.orchestrator.limits(),
             self.clock.now(),
-            |task| routing_policy(&self.behaviors, task),
+            |task| routing_policy(&self.behaviors.current(), task),
             correlation_id,
         )
         .into_iter()
@@ -934,11 +990,17 @@ fn candidates(
     sessions: &SessionRegistry,
     runtimes: &dyn RuntimeRegistryPort,
     health: &RuntimeHealthBoard,
+    accounts: &Accounts,
+    now: Timestamp,
+    correlation_id: &CorrelationId,
 ) -> Vec<Candidate> {
     agents
         .iter()
         .filter(|agent| agent.role() == AgentRole::Worker)
-        .map(|agent| candidate(agent, sessions, runtimes, health))
+        .map(|agent| {
+            let held = accounts.unavailable_reason(agent, now, correlation_id);
+            candidate(agent, sessions, runtimes, health, held)
+        })
         .collect()
 }
 
@@ -954,6 +1016,8 @@ fn candidate(
     sessions: &SessionRegistry,
     runtimes: &dyn RuntimeRegistryPort,
     health: &RuntimeHealthBoard,
+    // Why its account cannot take work now (ADR 0059).
+    held: Option<String>,
 ) -> Candidate {
     let runtime = runtimes.runtime(agent.runtime_id());
     let capabilities = runtime.as_ref().map(|runtime| runtime.capabilities());
@@ -980,7 +1044,8 @@ fn candidate(
                     .code
                     .clone()
                     .unwrap_or_else(|| "health check failed".to_owned())
-            }),
+            })
+            .or(held),
     }
 }
 
@@ -1183,7 +1248,7 @@ pub(crate) struct Orchestration {
     pub(crate) claiming: Mutex<()>,
     pub(crate) signal: Arc<Signal>,
     /// For the routing policy of each Task (TODO 11.3, S12).
-    pub(crate) behaviors: Arc<BehaviorCatalog>,
+    pub(crate) behaviors: Arc<crate::LiveBehaviors>,
     /// The last known health of each runtime, a hard filter of the Router.
     pub(crate) health: Arc<RuntimeHealthBoard>,
     /// The verifications of attempts whose turn ended well (ADR 0020).
@@ -1199,6 +1264,14 @@ pub(crate) struct Orchestration {
     pub(crate) workspaces: Arc<dyn WorkspacePort>,
     /// The model of each attempt's turn (S13.1, ADR 0030).
     pub(crate) models: Arc<ModelRouting>,
+    /// Where the Task a turn starts with is kept for the console feed.
+    pub(crate) transcripts: Arc<dyn TranscriptStore>,
+    /// For the report of a failed turn (WIT-58): its fact and the notice to
+    /// the project's coordinator.
+    pub(crate) api: Weak<CortexApi>,
+    /// Which account each Agent runs on (WIT-60): one that cannot take work
+    /// leaves the routing.
+    pub(crate) accounts: Arc<Accounts>,
 }
 
 /// Turns the facts that end an attempt into Orchestrator decisions, and
@@ -1214,6 +1287,9 @@ impl EventSubscriber for TaskFacts {
             event_types::SESSION_TURN_COMPLETED | event_types::SESSION_TURN_FAILED => {
                 if let Some(execution_id) = text(event, "execution_id") {
                     orchestration.turn_ended(event, &ExecutionId::from_string(execution_id));
+                } else if event.event_type == event_types::SESSION_TURN_FAILED {
+                    // A turn outside any Task (a chat): reported, nothing retried.
+                    orchestration.report_failure(event, runtime_errors::kind_of(event), None);
                 }
                 orchestration.signal.wake();
             }
@@ -1266,25 +1342,26 @@ impl Orchestration {
                 None => return,
             }
         } else {
-            let kind = text(event, "cause").unwrap_or("runtime_error");
-            let end = AttemptEnd {
-                outcome: AttemptOutcome::Failed,
-                cause: Some(Cause::new(
-                    format!("runtime.turn_{kind}"),
-                    text(event, "message").unwrap_or("The turn failed"),
-                )),
-                // Nothing in Cortex interrupts the turn of a running attempt
-                // except its cancellation, which already ended it.
-                failure_class: Some(if kind == "interrupted" {
-                    FailureClass::UserActionRequired
-                } else {
-                    FailureClass::Retryable
-                }),
-                result: None,
-            };
-            self.orchestrator
-                .finish_attempt(execution_id, end, &event.correlation_id)
-                .map(drop)
+            // Classified, sent to another model or runtime after a limit or a
+            // refused credential, and reported at once (WIT-58, ADR 0057).
+            let kind = runtime_errors::kind_of(event);
+            let turn = self.failed_turn(
+                execution_id,
+                kind,
+                text(event, "message").unwrap_or("The turn failed"),
+                &event.correlation_id,
+            );
+            let recorded = self
+                .orchestrator
+                .finish_attempt_with_fallback(
+                    execution_id,
+                    turn.end.clone(),
+                    turn.fallback.clone(),
+                    &event.correlation_id,
+                )
+                .map(drop);
+            self.report_failure(event, kind, Some(&turn));
+            recorded
         };
         if let Err(error) = recorded {
             log_problem(
@@ -1444,6 +1521,9 @@ impl Orchestration {
             &self.sessions,
             self.runtimes.as_ref(),
             &self.health,
+            &self.accounts,
+            now,
+            &correlation_id,
         );
         let mut claimed = Vec::new();
         for decided in schedule(
@@ -1451,7 +1531,7 @@ impl Orchestration {
             &candidates,
             self.orchestrator.limits(),
             now,
-            |task| routing_policy(&self.behaviors, task),
+            |task| routing_policy(&self.behaviors.current(), task),
             &correlation_id,
         ) {
             let Decision::Dispatch(assignment) = decided.decision else {
@@ -1638,8 +1718,17 @@ impl Orchestration {
             "task dispatched",
             correlation_id,
             |agent| {
-                let now = candidate(agent, &self.sessions, self.runtimes.as_ref(), &self.health);
-                let policy = routing_policy(&self.behaviors, task);
+                let held =
+                    self.accounts
+                        .unavailable_reason(agent, self.clock.now(), correlation_id);
+                let now = candidate(
+                    agent,
+                    &self.sessions,
+                    self.runtimes.as_ref(),
+                    &self.health,
+                    held,
+                );
+                let policy = routing_policy(&self.behaviors.current(), task);
                 if let Some(exclusion) = routing::recheck(task, &now, route.mode, &policy) {
                     return Err(stale_candidate(task_id, &exclusion, correlation_id));
                 }
@@ -1799,10 +1888,10 @@ impl Orchestration {
             // `workspace.*`: the Task waits BLOCKED for a person.
             Err(error) => return self.fail(agent_id, &execution_id, &error, correlation_id),
         };
-        let input = objective
+        let instruction = objective
             .instruction_for(task_id, &context.text)
             .expect("the started task is in its objective");
-        let input = self.notifier.notify(agent_id, &input, correlation_id);
+        let input = self.notifier.notify(agent_id, &instruction, correlation_id);
         let turn = match self
             .sessions
             .begin_turn(agent_id, Some(&execution_id), correlation_id)
@@ -1850,6 +1939,27 @@ impl Orchestration {
                 return self.fail(agent_id, &execution_id, &error, correlation_id);
             }
         }
+        // Before the send, so the feed shows the Task ahead of what it causes.
+        // It is the instruction without the notice of the inbox. Recording
+        // never fails and never holds the send.
+        keep(
+            &self.sessions,
+            self.transcripts.as_ref(),
+            &Redactor::default(),
+            agent_id,
+            Some(&turn.session_id),
+            FeedEntry::Message {
+                from: FeedSender::Task {
+                    task_id: task_id.as_str().to_owned(),
+                    title: objective
+                        .task(task_id)
+                        .map(|task| task.title().to_owned())
+                        .unwrap_or_default(),
+                },
+                text: instruction,
+                voice: None,
+            },
+        );
         // An adapter that panics refuses the Task like one that errs, so its
         // turn is given back and the Agent released.
         let sent = panic::catch_unwind(AssertUnwindSafe(|| match &workspace {

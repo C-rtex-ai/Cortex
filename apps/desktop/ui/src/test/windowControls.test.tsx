@@ -40,27 +40,21 @@ class FakeWindow implements DesktopWindow {
   }
 }
 
-const panel = () => screen.getByRole("complementary", { name: "Orchestrator" });
 const header = () => screen.getByRole("heading", { name: "Agents" }).closest("header") as HTMLElement;
-const controlsIn = (zone: HTMLElement) => within(zone).queryByRole("group", { name: "Window" });
 
 describe("Frameless window: the title bar", () => {
-  it("ends the right panel's header while the panel is open, and the screen's once it is hidden", async () => {
+  it("ends the screen's header, which is the right end of the title bar", async () => {
     const host = new FakeWindow();
-    const { user } = await renderApp(new FakeCore({ agents: [makeAgent()] }), { desktopWindow: host });
+    await renderApp(new FakeCore({ agents: [makeAgent()] }), { desktopWindow: host });
 
-    expect(await within(panel()).findByRole("group", { name: "Window" })).toBeInTheDocument();
-    expect(controlsIn(header())).toBeNull();
-
-    await user.click(screen.getByRole("button", { name: "Hide orchestrator" }));
-    expect(controlsIn(header())).not.toBeNull();
+    expect(await within(header()).findByRole("group", { name: "Window" })).toBeInTheDocument();
     expect(screen.queryByRole("complementary")).toBeNull();
   });
 
   it("minimizes, maximizes, restores and closes through the host window", async () => {
     const host = new FakeWindow();
     const { user } = await renderApp(new FakeCore(), { desktopWindow: host });
-    const controls = within(await within(panel()).findByRole("group", { name: "Window" }));
+    const controls = within(await within(header()).findByRole("group", { name: "Window" }));
 
     await user.click(controls.getByRole("button", { name: "Minimize" }));
     await user.click(controls.getByRole("button", { name: "Maximize" }));
@@ -75,24 +69,23 @@ describe("Frameless window: the title bar", () => {
   it("starts as Restore when the window opens maximized, and keeps one resize subscription", async () => {
     const host = new FakeWindow();
     host.maximized = true;
-    const { user } = await renderApp(new FakeCore(), { desktopWindow: host });
+    await renderApp(new FakeCore(), { desktopWindow: host });
 
-    expect(await within(panel()).findByRole("button", { name: "Restore" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Hide orchestrator" }));
-    expect(within(header()).getByRole("button", { name: "Restore" })).toBeInTheDocument();
+    expect(await within(header()).findByRole("button", { name: "Restore" })).toBeInTheDocument();
     expect(host.subscribers).toBe(1);
   });
 
-  it("marks the sidebar brand, the screen header and the panel header as drag regions", async () => {
+  it("marks the sidebar brand and the screen header as drag regions", async () => {
     await renderApp(new FakeCore(), { desktopWindow: new FakeWindow() });
 
     const brand = screen.getByRole("navigation", { name: "Primary" }).firstElementChild;
     expect(brand).toHaveTextContent("CORTEX");
-    for (const zone of [brand, header(), panel().firstElementChild]) {
+    await within(header()).findByRole("group", { name: "Window" });
+    for (const zone of [brand, header()]) {
       expect(zone).toHaveAttribute("data-tauri-drag-region", "deep");
     }
     // The controls are buttons, which the host's drag script never turns into a drag region.
-    for (const control of within(panel()).getAllByRole("button", { name: /Minimize|Maximize|Close/ })) {
+    for (const control of within(header()).getAllByRole("button", { name: /Minimize|Maximize|Close/ })) {
       expect(control.tagName).toBe("BUTTON");
       expect(control).not.toHaveAttribute("data-tauri-drag-region");
     }
@@ -122,13 +115,11 @@ describe("Frameless window: the title bar", () => {
 
   it("draws nothing while the window keeps its native frame", async () => {
     const host = new FakeWindow(false);
-    const { user } = await renderApp(new FakeCore(), { desktopWindow: host });
+    await renderApp(new FakeCore(), { desktopWindow: host });
 
     await waitFor(() => expect(screen.getByAltText("Cortex").parentElement).toHaveAttribute("aria-hidden", "true"), {
       timeout: 2000,
     });
-    expect(screen.queryByRole("group", { name: "Window" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Hide orchestrator" }));
     expect(screen.queryByRole("group", { name: "Window" })).toBeNull();
     expect(host.subscribers).toBe(0);
   });
