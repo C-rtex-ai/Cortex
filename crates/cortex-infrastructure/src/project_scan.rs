@@ -1492,7 +1492,16 @@ mod tests {
 
         let state = found(look(dir.path()));
 
-        assert_eq!(state.changes.conflicted, 1);
+        assert_eq!(
+            state.changes.conflicted,
+            1,
+            "staged {} modified {} untracked {} partial {} merge stderr {:?}",
+            state.changes.staged,
+            state.changes.modified,
+            state.changes.untracked,
+            state.changes.partial,
+            String::from_utf8_lossy(&merge.stderr)
+        );
     }
 
     #[test]

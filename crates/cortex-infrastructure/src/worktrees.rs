@@ -713,7 +713,7 @@ fn first_line(text: &str) -> &str {
 /// Whether `a` and `b` name the same folder: resolved when both exist, else
 /// compared as text, without case on Windows, `\` and `/` alike.
 fn same_path(a: &Path, b: &Path) -> bool {
-    if let (Ok(a), Ok(b)) = (fs::canonicalize(a), fs::canonicalize(b)) {
+    if let (Some(a), Some(b)) = (resolve(a), resolve(b)) {
         return a == b;
     }
     let text = |path: &Path| {
@@ -733,6 +733,21 @@ fn same_path(a: &Path, b: &Path) -> bool {
 
 /// `path` resolved, without the `\\?\` prefix Windows adds, which Git does
 /// not read; `path` itself when it cannot be resolved.
+/// The real spelling of `path` even when its last folders are gone: the
+/// nearest existing ancestor is canonicalized and the rest is joined back on.
+/// Windows short names (`RUNNER~1`) would otherwise compare unequal.
+fn resolve(path: &Path) -> Option<PathBuf> {
+    let mut rest = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(real) = fs::canonicalize(current) {
+            return Some(rest.iter().rev().fold(real, |acc, part| acc.join(part)));
+        }
+        rest.push(current.file_name()?);
+        current = current.parent()?;
+    }
+}
+
 fn canonical(path: &Path) -> PathBuf {
     let Ok(real) = fs::canonicalize(path) else {
         return path.to_path_buf();
