@@ -61,8 +61,19 @@ pub fn cortex_command() -> &'static Path {
         }
         let status = build.status().expect("cargo runs");
         assert!(status.success(), "the cortex command builds");
+        let profile = if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        };
         let deps = std::env::current_exe().unwrap();
-        let folder = deps.parent().unwrap().parent().unwrap().to_path_buf();
+        // The test binary is not always in `<profile>/deps` (CI puts it under `build/`),
+        // so find the profile folder by name.
+        let folder = deps
+            .ancestors()
+            .find(|p| p.file_name() == Some(std::ffi::OsStr::new(profile)))
+            .unwrap()
+            .to_path_buf();
         let name = if cfg!(windows) {
             "cortex.exe"
         } else {
