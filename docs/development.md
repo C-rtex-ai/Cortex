@@ -57,7 +57,7 @@ Enforced by `cargo test -p cortex-bootstrap --test architecture` (`tests/archite
 
 The UI has its own check (`apps/desktop/ui/src/test/architecture.test.ts`): only
 `api/tauriClient.ts` may import `@tauri-apps/api`, and no file may import from outside
-`apps/desktop/ui`. CI is limited to `.github/workflows/windows-installer.yml`, which runs on a `v*.*.*` tag or by hand on a Windows runner: UI `npm ci`, `npm run typecheck`, `npm test` and `npm run build`, then `cargo test --workspace --locked`, then the NSIS installer build, its SHA-256 and a workflow artifact. It does not run `cargo fmt` or `cargo clippy`, and nothing runs on pushes or pull requests.
+`apps/desktop/ui`. CI is in `.github/workflows/`. `checks.yml` runs on pull requests and on pushes to `main`: UI `npm ci`, `npm run typecheck`, `npm test` and `npm run build`, then `cargo test --workspace --locked`. `dependency-audit.yml` runs `cargo audit` and `npm audit`. `windows-installer.yml` builds the NSIS installer on a `v*.*.*` tag or by hand. None of them runs `cargo fmt` or `cargo clippy`.
 
 ## 3. Surfaces and boundaries
 

@@ -101,7 +101,7 @@ Build the UI and desktop host using the commands above, then start `target\debug
 | `npm run typecheck` and `npm test` in `apps/desktop/ui` | `tsc --noEmit` and `vitest run` |
 | `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` | Style and lint, default settings |
 
-Opt-in tests against the real CLIs (`cargo test -p cortex-bootstrap --test runtime|codex|opencode -- --ignored`) need the CLI installed and logged in, and can spend model tokens. See [docs/development.md](docs/development.md) for details. The only workflow is `.github/workflows/windows-installer.yml`. It runs on a `v*.*.*` tag or by hand, on a Windows runner: UI `npm ci`, `npm run typecheck` and `npm test`, UI build, `cargo test --workspace --locked`, then the NSIS installer build, its SHA-256 and a workflow artifact (30 days). It does not run `cargo fmt`, `cargo clippy` or `cargo test` on pushes or pull requests, and it publishes nothing.
+Opt-in tests against the real CLIs (`cargo test -p cortex-bootstrap --test runtime|codex|opencode -- --ignored`) need the CLI installed and logged in, and can spend model tokens. See [docs/development.md](docs/development.md) for details. Three workflows live in `.github/workflows/`. `checks.yml` runs on pull requests and on pushes to `main`: UI `npm ci`, typecheck, tests and build, then `cargo test --workspace --locked` on Windows. `dependency-audit.yml` runs `cargo audit` and `npm audit` on the same triggers and every Monday. `windows-installer.yml` builds the NSIS installer on a `v*.*.*` tag or by hand, with its SHA-256 and a workflow artifact (30 days). None of them runs `cargo fmt` or `cargo clippy` yet, and none publishes anything.
 
 ## Documentation
 
@@ -119,3 +119,15 @@ Opt-in tests against the real CLIs (`cargo test -p cortex-bootstrap --test runti
 Current work and implementation notes are in [Planning/](Planning/) and the design records in [docs/adr/](docs/adr/).
 
 Whatever is not built yet is a plan, not a feature. The workspace declares `UNLICENSED` and publishes nothing.
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for the setup, the checks to run and the layering rules. Report security issues privately as described in [SECURITY.md](SECURITY.md). Help with setup problems is in [SUPPORT.md](SUPPORT.md). Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Roadmap
+
+There is no published roadmap yet. Work that is planned but not built is marked **not implemented** in [docs/development.md](docs/development.md), and the sprint plans are in [Planning/](Planning/).
+
+## License and trademark
+
+No license has been published for this repository yet. Do not assume one: the `LICENSE` file is pending a decision by the copyright holder. The name and visual identity of Cortex are not covered by any software license; see the draft [TRADEMARK.md](TRADEMARK.md).

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/C-rtex-ai/Cortex/security
+    about: Report vulnerabilities privately. See SECURITY.md before opening anything public.
+  - name: Setup and troubleshooting
+    url: https://github.com/C-rtex-ai/Cortex/blob/main/docs/installation.md
+    about: Check the troubleshooting section first.

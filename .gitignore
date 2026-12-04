@@ -35,3 +35,12 @@ client_secret_681992938753-f5rk06dj5v977leh0lv2qvfkutl46s76.apps.googleuserconte
 /mycortex/.env
 /mycortex/.env.*
 !/mycortex/.env.example
+
+# Local secrets: environment files stay out of git, templates such as .env.example do not.
+.env
+.env.*
+!.env.example
+
+# Local git worktrees created by Claude Code, and editor backups.
+.claude/worktrees/
+*.bak
