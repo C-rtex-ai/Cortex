@@ -1485,6 +1485,7 @@ mod tests {
         let merge = Command::new(GIT)
             .arg("-C")
             .arg(dir.path())
+            .args(["-c", "user.name=Test", "-c", "user.email=test@localhost"])
             .args(["merge", "other"])
             .output()
             .unwrap();
