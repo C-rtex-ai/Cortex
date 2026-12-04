@@ -81,6 +81,18 @@ pub fn cortex_command() -> &'static Path {
         };
         let path = folder.join(name);
         assert!(path.is_file(), "{} was built", path.display());
+        // The app looks for `cortex` beside the running binary, or beside `deps`
+        // when it runs from there. CI runs the test from `build/<crate>/out`, so
+        // put a copy where the app looks.
+        let exe_dir = deps.parent().unwrap();
+        let beside = if exe_dir.file_name() == Some(std::ffi::OsStr::new("deps")) {
+            exe_dir.parent().unwrap()
+        } else {
+            exe_dir
+        };
+        if beside != folder {
+            std::fs::copy(&path, beside.join(name)).expect("cortex is copied beside the test");
+        }
         path
     })
 }
