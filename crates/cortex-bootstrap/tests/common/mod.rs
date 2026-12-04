@@ -90,9 +90,10 @@ pub fn cortex_command() -> &'static Path {
         } else {
             exe_dir
         };
+        let placed = beside.join(name);
         if beside != folder {
-            std::fs::copy(&path, beside.join(name)).expect("cortex is copied beside the test");
+            std::fs::copy(&path, &placed).expect("cortex is copied beside the test");
         }
-        path
+        placed
     })
 }
