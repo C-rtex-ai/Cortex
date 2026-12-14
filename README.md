@@ -107,4 +107,11 @@ Opt-in tests against the real CLIs (`cargo test -p cortex-bootstrap --test runti
 
 Current status, work packages and decisions are in [Planning/TODO.md](Planning/TODO.md) and [Planning/Plan.md](Planning/Plan.md).
 
-Whatever is not built yet is a plan, not a feature. The workspace declares `UNLICENSED` and publishes nothing.
+Whatever is not built yet is a plan, not a feature.
+
+## License
+
+Cortex is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE).
+You may clone, study, use and modify it for noncommercial purposes, keeping the
+copyright notice. Commercial use — including selling Cortex or a derivative —
+requires a separate license from the author.
