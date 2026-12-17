@@ -111,7 +111,10 @@ Whatever is not built yet is a plan, not a feature.
 
 ## License
 
-Cortex is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE).
-You may clone, study, use and modify it for noncommercial purposes, keeping the
-copyright notice. Commercial use — including selling Cortex or a derivative —
-requires a separate license from the author.
+Cortex is open source under the [GNU Affero General Public License v3.0](LICENSE)
+(AGPL-3.0-only). You may clone, study, use, modify and redistribute it, including
+commercially — provided derivatives stay open source under the same license,
+with source available to anyone who interacts with them over a network, and the
+copyright and license notices are preserved. Closed-source copies or rebranded
+proprietary versions are not permitted. A separate commercial license is
+available from the author for uses that cannot comply with the AGPL.
