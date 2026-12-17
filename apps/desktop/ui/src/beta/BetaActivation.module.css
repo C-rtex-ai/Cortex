@@ -34,6 +34,12 @@
   line-height: 1.5;
 }
 
+.link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .label {
   color: var(--text-secondary);
   font-size: 11px;

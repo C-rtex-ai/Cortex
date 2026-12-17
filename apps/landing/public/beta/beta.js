@@ -19,6 +19,8 @@ const MIB = 1024 * 1024;
 const COPIED_MS = 2000;
 // Same origin as this page: the documentation site is served under /docs/.
 const INSTALL_DOCS = "/docs/installation.html#install-with-the-windows-installer";
+// Same origin as this page: the privacy policy page is served from the landing root.
+const PRIVACY_POLICY = "/politica-de-privacidade.html";
 const REQUIREMENTS = "Tested on Windows 11. Windows 10 version 1809 or later, 64-bit, is the stated minimum but untested.";
 const BYTES = new Intl.NumberFormat("en-US");
 
@@ -469,6 +471,13 @@ export function createBeta(opts = {}) {
       email,
       buildErrorSlot(),
       h("div", { class: "beta-actions" }, ui.submit),
+      h(
+        "p",
+        { class: "beta-privacy" },
+        "By registering for the beta, you agree to our ",
+        h("a", { class: "beta-doc-link", href: PRIVACY_POLICY, target: "_blank", rel: "noopener" }, "Privacy Policy"),
+        ".",
+      ),
       h("p", { class: "beta-aside" }, "Already hold a place? ", linkButton("Get a sign-in code", () => goRestore())),
     );
   }

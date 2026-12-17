@@ -74,6 +74,18 @@ export function BetaActivation({ client, onActivated }: { client: CortexClient; 
           Cortex is in beta. Enter the activation code shown on the beta page after you confirm your email. Cortex asks
           for it only the first time it starts.
         </p>
+        <p className={styles.text}>
+          By activating Cortex, you agree to our{" "}
+          <a
+            className={styles.link}
+            href="https://cortex-ai.pntr.dev/politica-de-privacidade.html"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Privacy Policy
+          </a>
+          .
+        </p>
         <label className={styles.label} htmlFor={fieldId}>
           Activation code
         </label>

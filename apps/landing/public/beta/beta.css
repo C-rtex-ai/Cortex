@@ -63,6 +63,7 @@
 .beta-hash, .beta-command { font-size: 12px; overflow-wrap: anywhere; user-select: all; }
 .beta-command { color: var(--fg); }
 .beta-doc-link { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
+.beta-privacy { font-size: 13px; }
 .beta-doc-link:hover { color: var(--healthy); }
 @media (max-width: 640px) {
   .beta-app { padding: 16px; }
