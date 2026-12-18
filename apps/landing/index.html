@@ -53,7 +53,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
     <span style="font-size:13px;font-weight:600;letter-spacing:0.18em">CORTEX</span>
   </a>
   <sc-if value="{{ wide }}" hint-placeholder-val="{{ true }}">
-    <span style="font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.06em;color:#868B87;white-space:nowrap">WINDOWS · v0.1.0 · EARLY DEVELOPMENT</span>
+    <span style="font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.06em;color:#868B87;white-space:nowrap">WINDOWS · v0.2.0 · EARLY DEVELOPMENT</span>
     <nav aria-label="Sections" style="margin-left:auto;display:flex;gap:24px;font-size:14px">
       <a href="#runtimes" style="color:#A5AAA6">Runtimes</a>
       <a href="#status" style="color:#A5AAA6">What works today</a>
@@ -356,7 +356,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
   <div style="max-width:1360px;margin:0 auto">
     <div style="display:flex;flex-wrap:wrap;gap:24px 64px;align-items:end">
       <h2 id="status-title" style="flex:2 1 520px;margin:0;font-family:'Archivo',sans-serif;font-weight:800;font-stretch:64%;font-size:clamp(52px,7.4vw,124px);line-height:0.86;letter-spacing:-0.028em">What works today, and what does not yet.</h2>
-      <p style="flex:1 1 300px;max-width:420px;margin:0;font-size:16px;line-height:1.6;color:#A5AAA6;text-wrap:pretty">As of 13 October 2026, v0.1.0. An item is listed as available only after its real path has run end to end on Windows.</p>
+      <p style="flex:1 1 300px;max-width:420px;margin:0;font-size:16px;line-height:1.6;color:#A5AAA6;text-wrap:pretty">An item is listed as available only after its real path has run end to end on Windows.</p>
     </div>
     <div style="margin-top:clamp(48px,6vw,88px);display:grid;grid-template-columns:{{ statusCols }};gap:48px 40px;font-size:14.5px;line-height:1.55;color:#A5AAA6;position:relative">
       <div>
@@ -370,7 +370,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
           <li>A cap on running agents: 6 by default, 1 to 32 in <span style="font-family:'JetBrains Mono',monospace;font-size:13px">config.json</span></li>
           <li>Job Object ownership and recovery at startup</li>
           <li>Objectives of 1 to 10 tasks with dependencies; retried once by default; 2 run in parallel by default</li>
-          <li>MCP server with 14 tools</li>
+          <li>MCP server with 32 tools</li>
           <li><a href="/docs/" style="text-decoration:underline;text-underline-offset:3px">Documentation</a>: installation, user guide, command and MCP tool reference</li>
           <li>Remote MCP access with OAuth 2.1, verified with a test client against a simulated public URL</li>
         </ul>
@@ -420,7 +420,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
 <footer style="padding:40px clamp(20px,4vw,48px) 48px;border-top:1px solid #1C201D">
   <div style="max-width:1360px;margin:0 auto;display:flex;flex-wrap:wrap;gap:20px 48px;align-items:center;font-size:13px;line-height:1.55;color:#868B87">
     <a href="#top" aria-label="Cortex, back to top" style="display:flex;align-items:center;gap:10px;color:#F2F3F2"><img src="/assets/logo.png" alt="" style="width:18px;height:18px;display:block"><span style="font-size:12px;font-weight:600;letter-spacing:0.18em">CORTEX</span></a>
-    <span>A control plane for coding agents. Windows, v0.1.0, early development.</span>
+    <span>A control plane for coding agents. Windows, v0.2.0, early development.</span>
     <span style="flex:1 1 420px;max-width:620px;margin-left:auto">Claude Code, Codex and OpenCode are products of their respective owners. Cortex is independent and is not affiliated with or endorsed by them.</span>
   </div>
 </footer>
