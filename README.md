@@ -9,7 +9,7 @@ Each coding-agent CLI is a separate terminal session with its own process, state
 ## What it does today
 
 - Projects and Agents kept in JSON files in a per-user data directory; Agent state is tracked (CREATED, STARTING, READY, BUSY, PAUSED, STOPPING, STOPPED, FAILED, CRASHED) and Start / Stop / Restart / Pause are available from the window, from the card or from a right-click menu on it. An agent can be given the orchestrator role: it coordinates other agents and cannot read, change or run anything in the project.
-- Three runtime adapters: Claude Code (structured or terminal mode), Codex (structured, read-only sandbox) and OpenCode (structured, over ACP). The window creates only Claude Code agents; Codex and OpenCode agents are created through the MCP `create_agent` tool.
+- Three runtime adapters — Claude Code, Codex and OpenCode — each structured or terminal mode; agents of any runtime are created from the New agent dialog or through the MCP `create_agent` tool. Structured Codex runs with a read-only sandbox; structured OpenCode runs over ACP.
 - Orchestrator panel and Tasks screen: one instruction becomes one Objective with one Task, taken by an eligible READY structured Agent of the project. Retries, waiting reasons and Cancel are supported.
 - MCP server inside the desktop process on `127.0.0.1:47821` (configurable), with 32 tools, bearer-token access for local clients and OAuth approval in the window for remote clients that reach Cortex through your own HTTPS tunnel.
 - Runtimes screen, opened on first start: shows for each CLI whether it is found, its version and whether it is signed in, and installs the missing ones you select with their official installers (winget for Claude Code, OpenAI's installer for Codex, npm for OpenCode). Existing installs are kept; signing in stays with each CLI. A CLI installed while Cortex runs is found without a restart.
@@ -18,7 +18,7 @@ Each coding-agent CLI is a separate terminal session with its own process, state
 ## Limitations
 
 - Windows only. Process launching uses Job Objects and ConPTY, which exist only in the Windows build. The workspace compiles elsewhere with stubs, but no agent can start there.
-- No `cortex` command-line tool and no settings screen (edit `config.json` and restart). The installer is not code-signed.
+- No general `cortex` command-line tool for users and no settings screen (edit `config.json` and restart). The source tree contains a `cortex` collaboration command for agents (`crates/cortex-cli`, ADR 0035), but the installer does not ship it yet. The installer is not code-signed.
 - Structured agents cannot do anything that needs approval: Claude Code runs with `--permission-prompts none`, Codex with `--sandbox read-only`, and OpenCode permission requests are rejected.
 - Sessions and agent output are in memory: after a normal close agents come back STOPPED, and if Cortex ended abruptly while they were active they come back CRASHED. Either way they must be started again.
 - Several sidebar items (Context, Resources, Events, Tools) and the account menu are visible but not functional. The Hooks and Behaviours screens open but are read-only: they show what `hooks.json` and `behaviors.json` define.
@@ -78,7 +78,7 @@ cargo build -p cortex-desktop
 Run `Start.bat` (debug build, keeps a console window) or `Start.bat release` (no console window), or start `target\debug\cortex-desktop.exe` / `target\release\cortex-desktop.exe` directly after a build. The executable takes no arguments. The MCP server is hosted by the desktop app and runs only while the app is open.
 
 > [!NOTE]
-> There is no `cortex` command-line tool. It is planned (see `Planning/Plan.md`) and not implemented; scripts and other tools can drive Cortex through its MCP server instead.
+> There is no general `cortex` command-line tool for users yet; scripts and other tools can drive Cortex through its MCP server instead. The `cortex` binary in `crates/cortex-cli` is the agents' collaboration command (ADR 0035) and is not included in the installer yet.
 
 ## Tests and build
 
@@ -100,7 +100,7 @@ Opt-in tests against the real CLIs (`cargo test -p cortex-bootstrap --test runti
 - [docs/reference.md](docs/reference.md): command reference, the 32 MCP tools with parameters and results, and the actions of the window
 - [docs/release.md](docs/release.md): versioning, building the installer, signing and validation
 - [docs/releases.md](docs/releases.md): the releases built so far (0.1.0, 0.2.0), with size and SHA-256
-- [docs/adr/](docs/adr/): design record, ADR 0001 to 0013 (Portuguese)
+- [docs/adr/](docs/adr/): design record, ADR 0001 to 0035 (Portuguese)
 - [Planning/Plan.md](Planning/Plan.md) and [Planning/TODO.md](Planning/TODO.md): architecture and roadmap
 
 ## Project status
