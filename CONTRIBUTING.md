@@ -46,6 +46,23 @@ npm run typecheck
 npm test
 ```
 
+If your change touches `apps/landing`, also run there:
+
+```sh
+npm test
+npm run test:functions
+npm run test:scripts
+npm run build
+```
+
+If it touches `apps/docs` or the Markdown it renders (`README.md`,
+`docs/*.md`), also run in `apps/docs`:
+
+```sh
+npm run build
+npm run check
+```
+
 ## Pull requests
 
 - Keep changes small and focused; one topic per pull request.
