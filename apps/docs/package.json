@@ -19,6 +19,6 @@
   },
   "devDependencies": {
     "marked": "18.0.14",
-    "vite": "^8.3.2"
+    "vite": "^8.3.7"
   }
 }
