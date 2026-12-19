@@ -1,7 +1,7 @@
 # Command reference
 
 > [!NOTE]
-> There is no `cortex` command-line tool. It is planned (see `Planning/Plan.md`) and not implemented. Cortex is driven in two ways: through its window (see [Interface actions](#interface-actions)) and through its MCP server (see [MCP tools](#mcp-tools)), which scripts and other tools can call. The executable `cortex-desktop.exe` takes no arguments.
+> There is no general `cortex` command-line tool for users yet. Cortex is driven in two ways: through its window (see [Interface actions](#interface-actions)) and through its MCP server (see [MCP tools](#mcp-tools)), which scripts and other tools can call. The `cortex` binary in `crates/cortex-cli` is the agents' collaboration command (ADR 0035) and is not included in the installer yet. The executable `cortex-desktop.exe` takes no arguments.
 
 What follows are the commands used to build and test Cortex, the 32 MCP tools, and the actions the window offers. Setup and configuration are in [installation.md](installation.md), a walkthrough of the window is in [user-guide.md](user-guide.md), and the architecture is in [development.md](development.md).
 
@@ -62,8 +62,12 @@ Set `CORTEX_DATA_DIR` to an absolute directory before starting to keep developme
 | --- | --- | --- |
 | `npm install` | `apps/landing` | Installs the dependencies |
 | `npm run dev` | `apps/landing` | Vite dev server (Vite's default port, 5173) |
-| `npm run build` | `apps/landing` | `vite build` into `dist/` |
+| `npm run build` | `apps/landing` | `vite build` into `dist/`, then `scripts/build-docs.mjs`: builds and checks `apps/docs`, copies it into `dist/docs/` and generates `dist/sitemap.xml` |
 | `npm run preview` | `apps/landing` | Serves `dist/` |
+| `npm test` | `apps/landing` | `vitest run` (jsdom) |
+| `npm run test:functions` | `apps/landing` | `node --test` on the beta function's handler test |
+| `npm run test:scripts` | `apps/landing` | `node --test` on the installer-metadata script test |
+| `npm run installer:metadata -- <path>` | `apps/landing` | Prints the built installer's file name, version, size, SHA-256, bucket path and publish SQL as JSON; uploads nothing |
 | `start.bat` | `apps/landing` | Runs `npm install` if `node_modules` is missing, then `npm run dev -- --open` |
 
 ### Documentation site
@@ -179,7 +183,7 @@ Annotations: not read-only, not destructive.
 | `config` | object | no | Runtime settings as text values; default `{}`. At most 32 entries; keys of 1 to 64 characters from `a-z`, `0-9`, `_`, `.`, `-`; values of at most 1024 characters and no NUL (`validation.invalid_config`). Stored and logged as is, so never put secrets in it. The three runtimes understand only `model` (a non-blank model name); any other key makes the start fail with `runtime.invalid_config` |
 | `role` | string | no | `worker` (default) or `orchestrator`. An orchestrator only coordinates other agents (see [Orchestrator role](#orchestrator-role)); it needs a runtime that declares `orchestrator_role` (`runtime.capability_missing` otherwise). Only you and an authorized client can create one: an orchestrator creating an agent can ask for `worker` only (`permission.denied`) |
 
-**Returns** `{ "agent": Agent }` with `state` `CREATED` and `interaction` `structured`. Agents created over MCP are always structured, and this is the only way to create a Codex or OpenCode agent. An orchestrator or an agent session can create agents in its own project only (`project.not_found` for another).
+**Returns** `{ "agent": Agent }` with `state` `CREATED` and `interaction` `structured`. Agents created over MCP are always structured; agents of any runtime can also be created from the New agent dialog in the window, in structured or terminal mode. An orchestrator or an agent session can create agents in its own project only (`project.not_found` for another).
 
 ### update_agent
 
