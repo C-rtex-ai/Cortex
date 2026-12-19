@@ -56,7 +56,7 @@ Enforced by `cargo test -p cortex-bootstrap --test architecture` (`tests/archite
 
 The UI has its own check (`apps/desktop/ui/src/test/architecture.test.ts`): only
 `api/tauriClient.ts` may import `@tauri-apps/api`, and no file may import from outside
-`apps/desktop/ui`. CI is limited to `.github/workflows/windows-installer.yml`, which runs on a `v*.*.*` tag or by hand on a Windows runner: UI `npm ci`, `npm run typecheck`, `npm test` and `npm run build`, then `cargo test --workspace --locked`, then the NSIS installer build, its SHA-256 and a workflow artifact. It does not run `cargo fmt` or `cargo clippy`, and nothing runs on pushes or pull requests.
+`apps/desktop/ui`. CI has two workflows. `.github/workflows/dependency-audit.yml` runs on pushes to `main`, on pull requests, weekly and by hand: `cargo audit` on `Cargo.lock` and `npm audit --audit-level=high` on the covered `package-lock.json` files, reading the lockfiles only. `.github/workflows/windows-installer.yml` runs on a `v*.*.*` tag or by hand on a Windows runner: UI `npm ci`, `npm run typecheck`, `npm test` and `npm run build`, then `cargo test --workspace --locked`, then the NSIS installer build, its SHA-256 and a workflow artifact. Neither workflow runs `cargo fmt` or `cargo clippy`; tests run only in the installer workflow, not on pushes or pull requests.
 
 ## 3. Surfaces and boundaries
 
@@ -295,8 +295,8 @@ frameless (`tauri.windows.conf.json`); the title bar is drawn by the UI
 
 ## 9. Where to read more
 
-The decision records are [docs/adr/0001 to 0013](adr/): foundation (0001), Agents and event bus
+The decision records are [docs/adr/0001 to 0035](adr/): foundation (0001), Agents and event bus
 (0002), Claude Code runtime (0003), UI and IPC (0004), start/stop/recovery (0005), interactive
 terminal (0006), landing page (0007), MCP (0008, 0010), runtime adapters (0009), Objectives and
-Tasks (0011), frameless window and installer (0012), documentation site (0013). The full design and invariants are in [Planning/Plan.md](../Planning/Plan.md); the
+Tasks (0011), frameless window and installer (0012), documentation site (0013). Records 0014 to 0035 cover global skills, the beta installer, hooks, routing, evidence-based verification, planning and orchestration; see the directory for the full list. The full design and invariants are in [Planning/Plan.md](../Planning/Plan.md); the
 roadmap and session status are in [Planning/TODO.md](../Planning/TODO.md).
