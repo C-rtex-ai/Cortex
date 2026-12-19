@@ -38,6 +38,8 @@ Hipóteses a validar (nenhuma está validada):
 
 ## 2. Estado atual
 
+> Linhas atualizadas em 2026-12-18 onde há evidência fechada posterior à revisão de 2026-10-18 (WP-01, WP-02, WP-03, catálogo MCP, workflows); o restante segue valendo na data da revisão.
+
 | Capacidade | Status | Evidência e observações |
 | --- | --- | --- |
 | Projetos e Agents persistidos em JSON, com escrita atômica e `schema_version` | Verificado | Testes de infraestrutura; QA: remoção de agente sobrevive a reinício |
@@ -48,19 +50,19 @@ Hipóteses a validar (nenhuma está validada):
 | Codex e OpenCode | Implementado | Testes de contrato; testes contra CLI real marcados `#[ignore]` e não executados; criação só via MCP |
 | Objective → Tasks com tentativas, dependências e validação de grafo | Implementado | ADR 0011; testes de orquestração com runtime de teste |
 | Conclusão de Task = fim de turno com sucesso do agente | **Lacuna** | Nenhuma verificação independente do resultado (ver Stage B) |
-| Recuperação no boot: Agents ativos → `CRASHED`; Tasks `RUNNING` → política de retry; processos órfãos encerrados por identidade | Implementado | `cortex-application/src/recovery.rs`; testes de idempotência e de fase. **Não verificado com término abrupto de processo real** |
+| Recuperação no boot: Agents ativos → `CRASHED`; Tasks `RUNNING` → política de retry; processos órfãos encerrados por identidade | Verificado | WP-01 (2026-10-18, Planning/TODO.md): harness kill_recovery, 20 de 20 mortes abruptas em pontos definidos com estado consistente e zero órfãos; roteiro do Plan §7 no app real, 22 de 22 |
 | Sessões e saída de agentes em memória; não são retomadas após reinício | Por desenho (V1.0) | README: agentes voltam `STOPPED` (fechamento normal) ou `CRASHED` (abrupto) |
-| Fechamento com janela já fechada e processo ativo (F-02) | **Defeito P2, aberto** | QA: causa não identificada |
+| Fechamento com janela já fechada e processo ativo (F-02) | Resolvido, com contenção residual | WP-02 (2026-10-18): causa identificada (janela WebView2 que nunca existiu), correção e aceite 10 de 10; recorrência em 2026-10-22 sem reprodução (5 de 7) contida por guarda de 10 s (window.close_stalled) — causa do Destroyed ausente segue desconhecida (Planning/TODO.md, WP-02) |
 | MCP local em `127.0.0.1`, com token e proteção contra DNS rebinding | Implementado | Smoke test do QA: 8 de 8 |
 | MCP remoto por OAuth, via túnel HTTPS do usuário | Implementado, **não auditado** | ADR 0010 |
-| Ferramentas MCP | Divergente | README diz 14; o QA observou 15 |
+| Ferramentas MCP | Verificado | 32 ferramentas; catálogo conferido pelo teste reference_docs; README e docs/reference.md dizem 32 |
 | Skills globais, hooks e behaviors | Implementado | ADRs 0014 e 0016; utilidade para o usuário não demonstrada |
 | Painéis listados como inertes no README | **A confirmar** | Commit `f6076cf` adiciona telas de Hooks e Behaviours; README não foi atualizado |
 | Instalador 0.2.0 | Implementado, sem assinatura de código | README; `docs/releases.md` |
-| `unsafe` em processos, PTY e órfãos | Implementado, **não auditado** | ~52 blocos, em `cortex-infrastructure/src/{pty,processes,orphans,locator}.rs` |
-| `unwrap`/`expect` em caminho de produção | **Não auditado** | ~670 fora de testes (contagem heurística) |
+| `unsafe` em processos, PTY e órfãos | Auditado | WP-03 (2026-10-18/19): 44 blocos em produção, todos com // SAFETY:; clippy com 0 undocumented_unsafe_blocks (Planning/TODO.md, WP-03) |
+| `unwrap`/`expect` em caminho de produção | Auditado | WP-03: a contagem de ~670 estava errada (incluía arquivos de teste); medição por clippy: 0 unwrap e 22 expect, 19 deles fora do escopo do WP-03 e não triados um a um (Planning/TODO.md, WP-03) |
 | Testes | Verificado (QA) | Na revisão de 2026-10-17: 790 testes Rust e 409 de UI passando; não reexecutados nesta revisão |
-| Integração contínua de testes | **A confirmar** | README diz que não há CI; existe `.github/workflows/windows-installer.yml`; QA cita um comando "CI" |
+| Integração contínua | Confirmado, parcial | Dois workflows: dependency-audit.yml (push na main, PR, semanal e manual; cargo audit + npm audit) e windows-installer.yml (release). Nenhum roda fmt, clippy ou test em push ou PR |
 | Comunicação entre agentes, routing, CLI | Planejado | Sem implementação (ver §5.1) |
 | Árvore de trabalho | **Atenção** | Muitas alterações não commitadas fora de `Planning/` (landing, commercial, skills, documentos de produção, áudios) |
 
