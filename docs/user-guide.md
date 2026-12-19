@@ -2,13 +2,13 @@
 
 Cortex is a Windows desktop app that runs AI coding-agent CLIs (Claude Code, Codex, OpenCode) as managed "agents" and lets you control them from one window. This guide describes what the app does today (version 0.2.0). Anything not built yet is labelled "not implemented".
 
-Design record: `docs/adr/0001` to `0011` (Portuguese). Roadmap: [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md).
+Design record: `docs/adr/0001` to `0035` (Portuguese). Roadmap: [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md).
 
 ## 1. Requirements and starting the app
 
 - Windows only. The code compiles on other systems with stubs, but starting agents needs ConPTY and Job Objects, which exist only in the Windows build. Nothing runs agents elsewhere.
 - Install Cortex with `Cortex_0.2.0_x64-setup.exe` and start it from the Start Menu ([installation](installation.md#install-with-the-windows-installer)), or run it from source with `Start.bat` in the repository root. It builds the UI (`npm install` the first time, then `npm run build` in `apps/desktop/ui`), builds `cortex-desktop` with cargo, and starts `target\debug\cortex-desktop.exe`. `Start.bat release` builds and runs the release binary, which has no console window. Needs Node.js with npm, Rust 1.89 or newer and the Tauri 2 Windows prerequisites.
-- You need at least one agent CLI, signed in. From the window you can create only Claude Code agents. The Runtimes screen (section 7) shows which CLIs Cortex finds and installs the missing ones you select; you can also install them yourself (see 8.2 for where Cortex looks).
+- You need at least one agent CLI, signed in. Agents of any of the three runtimes are created from the New agent dialog in the window, or through the MCP `create_agent` tool. The Runtimes screen (section 7) shows which CLIs Cortex finds and installs the missing ones you select; you can also install them yourself (see 8.2 for where Cortex looks).
 - One Cortex instance per data directory. A second launch fails with `instance.already_running`.
 
 ## 2. First launch
@@ -252,12 +252,12 @@ These elements are drawn so the layout is complete. They are greyed, show the to
 
 ## 10. Not implemented
 
-Planned (see [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md)), not built: a command-line interface, clean-machine installation validation and code signing, and the larger control-plane work (context manager, capability registry, spawning and autonomy, observability). Also absent: Linux and macOS support, and removing projects from the window.
+Planned (see [Plan.md](../Planning/Plan.md) and [TODO.md](../Planning/TODO.md)), not built: a general command-line interface for users (the `cortex` collaboration command for agents exists in source, `crates/cortex-cli`, but is not shipped in the installer yet), clean-machine installation validation and code signing, and the larger control-plane work (context manager, capability registry, spawning and autonomy, observability). Also absent: Linux and macOS support, and removing projects from the window.
 
 ## 11. Limitations
 
 - Windows only (see section 1). The installer is per-user and not code-signed.
-- Structured agents cannot edit files or run anything that needs approval: Claude Code runs with prompts denied, Codex with a read-only sandbox, OpenCode with its edit, bash and web fetch permission requests rejected. Use terminal mode (Claude Code only) when you need the CLI's own approval flow.
+- Structured agents cannot edit files or run anything that needs approval: Claude Code runs with prompts denied, Codex with a read-only sandbox, OpenCode with its edit, bash and web fetch permission requests rejected. Use terminal mode when you need the CLI's own approval flow.
 - Output is kept in memory (256 KiB per agent) and the last 2,000 lines per agent on disk; sessions themselves do not survive a Cortex restart.
 - A Codex agent runs one process per turn; interrupt ends that process and the next turn resumes the thread.
 - The window shows each runtime's name and model hint from the Core but not its health: a missing CLI appears only when you start the agent.
