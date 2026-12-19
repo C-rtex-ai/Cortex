@@ -22,7 +22,8 @@
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://cortex-ai.pntr.dev/">
 <meta property="og:title" content="More agents won't fix a coordination problem. Cortex">
-<meta property="og:image" content="/og.png">
+<meta property="og:description" content="Claude Code, Codex and OpenCode as owned processes, with real state, tasks across runtimes and an MCP server. Windows, early development.">
+<meta property="og:image" content="https://cortex-ai.pntr.dev/og.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -211,26 +212,26 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
   <div style="max-width:1360px;margin:0 auto">
     <div style="display:flex;flex-wrap:wrap;gap:24px 64px;align-items:end">
       <h2 id="rt-title" style="flex:2 1 520px;margin:0;font-family:'Archivo',sans-serif;font-weight:800;font-stretch:64%;font-size:clamp(52px,7.4vw,124px);line-height:0.86;letter-spacing:-0.028em">Three CLIs behind one contract.</h2>
-      <p style="flex:1 1 320px;max-width:460px;margin:0;font-size:16px;line-height:1.6;color:#A5AAA6;text-wrap:pretty">Cortex drives the CLIs already installed and signed in on your machine; it does not bundle them. Each adapter translates one CLI: executable, flags, protocol, readiness, end of turn. Starting, stopping, limits and recovery are the same for all three.</p>
+      <p style="flex:1 1 320px;max-width:460px;margin:0;font-size:16px;line-height:1.6;color:#A5AAA6;text-wrap:pretty">Cortex drives the CLIs on your machine and can install a missing one with its official installer; signing in stays with each CLI. Each adapter translates one CLI: executable, flags, protocol, readiness, end of turn. Starting, stopping, limits and recovery are the same for all three.</p>
     </div>
 
     <div role="table" aria-label="Runtime adapters" style="margin-top:clamp(48px,6vw,88px);border-bottom:1px solid #2A2E2B">
       <div role="row" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px 32px;padding:28px 0;border-top:1px solid #2A2E2B;align-items:start">
         <div role="rowheader" style="display:flex;align-items:center;gap:14px"><img src="/assets/agents/claude.svg" alt="" style="width:28px;height:28px;display:block"><span style="font-family:'Archivo',sans-serif;font-weight:700;font-stretch:80%;font-size:34px;letter-spacing:-0.02em;line-height:1">Claude Code</span></div>
         <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Protocol</p><p style="margin:0;font-size:15px;line-height:1.5;color:#E6E8E6"><span style="font-family:'JetBrains Mono',monospace;font-size:13.5px">stream-json</span>, JSON lines over stdio</p></div>
-        <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Process · modes</p><p style="margin:0;font-size:15px;line-height:1.5;color:#E6E8E6">One per session. Structured (default) or terminal; created from the New agent dialog or MCP.</p></div>
+        <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Process · modes</p><p style="margin:0;font-size:15px;line-height:1.5;color:#E6E8E6">One per session. Structured or terminal; created from the New agent dialog or MCP.</p></div>
         <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">In structured mode</p><p style="margin:0;font-size:15px;line-height:1.5;color:#A5AAA6">Anything that would need approval is denied. Rules you allowed in Claude Code's own settings still apply.</p></div>
       </div>
       <div role="row" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px 32px;padding:28px 0;border-top:1px solid #2A2E2B;align-items:start">
         <div role="rowheader" style="display:flex;align-items:center;gap:14px"><img src="/assets/agents/openai.svg" alt="" style="width:28px;height:28px;display:block"><span style="font-family:'Archivo',sans-serif;font-weight:700;font-stretch:80%;font-size:34px;letter-spacing:-0.02em;line-height:1">Codex</span></div>
         <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Protocol</p><p style="margin:0;font-size:15px;line-height:1.5;color:#E6E8E6"><span style="font-family:'JetBrains Mono',monospace;font-size:13.5px">exec --json</span>, JSON events on stdout</p></div>
-        <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Process · modes</p><p style="margin:0;font-size:15px;line-height:1.5;color:#E6E8E6">One per instruction, resuming the same thread. Structured; created over MCP.</p></div>
+        <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Process · modes</p><p style="margin:0;font-size:15px;line-height:1.5;color:#E6E8E6">One per instruction, resuming the same thread. Structured or terminal; created from the New agent dialog or MCP.</p></div>
         <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">In structured mode</p><p style="margin:0;font-size:15px;line-height:1.5;color:#A5AAA6">Runs in a read-only sandbox: it can read and run read-only commands, not write.</p></div>
       </div>
       <div role="row" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px 32px;padding:28px 0;border-top:1px solid #2A2E2B;align-items:start">
         <div role="rowheader" style="display:flex;align-items:center;gap:14px"><img src="/assets/agents/opencode-logo-dark.svg" alt="" style="width:28px;height:28px;object-fit:contain;display:block"><span style="font-family:'Archivo',sans-serif;font-weight:700;font-stretch:80%;font-size:34px;letter-spacing:-0.02em;line-height:1">OpenCode</span></div>
         <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Protocol</p><p style="margin:0;font-size:15px;line-height:1.5;color:#E6E8E6"><span style="font-family:'JetBrains Mono',monospace;font-size:13.5px">ACP</span>, Agent Client Protocol over stdio</p></div>
-        <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Process · modes</p><p style="margin:0;font-size:15px;line-height:1.5;color:#E6E8E6">One per session. Structured; created over MCP.</p></div>
+        <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Process · modes</p><p style="margin:0;font-size:15px;line-height:1.5;color:#E6E8E6">One per session. Structured or terminal; created from the New agent dialog or MCP.</p></div>
         <div role="cell"><p style="margin:0 0 6px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">In structured mode</p><p style="margin:0;font-size:15px;line-height:1.5;color:#A5AAA6">Edit, shell and web requests are refused.</p></div>
       </div>
     </div>
@@ -240,8 +241,8 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
       <div style="flex:1 1 340px;max-width:500px">
         <p style="margin:0;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#868B87">Fig. 2 · Terminal mode</p>
         <h3 style="margin:16px 0 0;font-family:'Archivo',sans-serif;font-weight:800;font-stretch:66%;font-size:clamp(36px,3.8vw,58px);line-height:0.9;letter-spacing:-0.025em">Or keep the CLI's own interface.</h3>
-        <p style="margin:22px 0 0;font-size:16px;line-height:1.6;color:#A5AAA6;text-wrap:pretty">Terminal mode gives you Claude Code's own interface in the card. Cortex owns the pseudoconsole and the process tree; the CLI's own permission rules apply, including an auto mode you turned on there.</p>
-        <p style="margin:14px 0 0;font-size:14px;line-height:1.6;color:#868B87;text-wrap:pretty">A terminal agent is driven only by you: it takes no tasks, MCP messages or interrupts, and Cortex keeps no transcript of it.</p>
+        <p style="margin:22px 0 0;font-size:16px;line-height:1.6;color:#A5AAA6;text-wrap:pretty">Terminal mode gives you the CLI's own interface in the card. Cortex owns the pseudoconsole and the process tree; the CLI's own permission rules apply, including an auto mode you turned on there.</p>
+        <p style="margin:14px 0 0;font-size:14px;line-height:1.6;color:#868B87;text-wrap:pretty">You type in the card, and an Orchestrator task can be typed into the terminal too; it counts as finished after 15 seconds of quiet, with no result text.</p>
       </div>
       <figure style="flex:1 1 420px;margin:0 calc(-1 * clamp(20px,4vw,48px)) 0 0;display:flex;justify-content:flex-end;min-width:0">
         <img src="/shots/fig-terminal@2x.webp" width="736" height="648" loading="lazy" alt="The pairing agent card in terminal mode: the Claude Code interface inside the card, answering that retries wait 2, 4 and 8 milliseconds instead of seconds, with its input box and auto-mode footer." style="display:block;width:min(100%,640px);height:auto;border:1px solid #2A2E2B;border-right:0;border-radius:8px 0 0 8px">
@@ -252,7 +253,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
       <div style="flex:1 1 380px;max-width:560px">
         <h3 style="margin:0;font-family:'Archivo',sans-serif;font-weight:800;font-stretch:66%;font-size:clamp(36px,3.8vw,58px);line-height:0.9;letter-spacing:-0.025em">Any MCP client can drive the same core.</h3>
         <p style="margin:22px 0 0;font-size:16px;line-height:1.6;color:#A5AAA6;text-wrap:pretty">Cortex hosts an MCP server on <span style="font-family:'JetBrains Mono',monospace;font-size:14px;color:#E6E8E6">127.0.0.1</span>, port 47821 by default. Claude Code, or any MCP client you configure with your token, can list, create, start, message, interrupt and stop agents, submit objectives, cancel tasks and follow every turn.</p>
-        <p style="margin:14px 0 0;font-size:14px;line-height:1.6;color:#868B87;text-wrap:pretty">Events are read by cursor with <span style="font-family:'JetBrains Mono',monospace;font-size:13px">poll_agent_events</span>, which keeps the latest 256; there are no push notifications yet. An agent Cortex started gets a read-only credential for its session.</p>
+        <p style="margin:14px 0 0;font-size:14px;line-height:1.6;color:#868B87;text-wrap:pretty">Events are read by cursor with <span style="font-family:'JetBrains Mono',monospace;font-size:13px">poll_agent_events</span>, which keeps the latest 256; there are no push notifications yet. An agent Cortex started gets a credential scoped to its own project: reads, plus posting and acknowledging messages.</p>
       </div>
       <figure style="flex:1 1 460px;margin:0;min-width:0">
         <div style="display:grid;grid-template-columns:repeat(12,minmax(0,1fr))">
@@ -346,7 +347,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
           </div>
         </div>
         </div>
-        <figcaption style="margin:18px 0 0;font-family:'JetBrains Mono',monospace;font-size:11px;line-height:1.55;color:#868B87;text-wrap:pretty">Illustrative sessions, not a recording: each CLI configured as an MCP client of Cortex. The 14 tool names and agent states are real; highlighted names are the ones called.</figcaption>
+        <figcaption style="margin:18px 0 0;font-family:'JetBrains Mono',monospace;font-size:11px;line-height:1.55;color:#868B87;text-wrap:pretty">Illustrative sessions, not a recording: each CLI configured as an MCP client of Cortex. The tool names shown are a subset of the 32 the server exposes, and the agent states are real; highlighted names are the ones called.</figcaption>
       </figure>
     </div>
   </div>
@@ -371,6 +372,8 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
           <li>Job Object ownership and recovery at startup</li>
           <li>Objectives of 1 to 10 tasks with dependencies; retried once by default; 2 run in parallel by default</li>
           <li>MCP server with 32 tools</li>
+          <li>Messages between agents of a project, through the MCP message bus</li>
+          <li>Global and project skills delivered to agents; Hooks and Behaviours screens are read-only</li>
           <li><a href="/docs/" style="text-decoration:underline;text-underline-offset:3px">Documentation</a>: installation, user guide, command and MCP tool reference</li>
           <li>Remote MCP access with OAuth 2.1, verified with a test client against a simulated public URL</li>
         </ul>
@@ -380,8 +383,6 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
         <p style="margin:0 0 18px;padding-bottom:14px;border-bottom:1px solid #2A2E2B;display:flex;align-items:center;gap:10px;font-family:'JetBrains Mono',monospace;font-size:12px;letter-spacing:0.06em;text-transform:uppercase;color:#F2F3F2"><span style="width:8px;height:8px;border-radius:50%;border:1.5px solid #A5AAA6"></span>Planned</p>
         <p style="margin:0 0 8px;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.06em;color:#868B87">NEXT · V1.5</p>
         <ul style="margin:0;padding:0 0 0 18px;display:flex;flex-direction:column;gap:9px">
-          <li>Messages between agents</li>
-          <li>Global skills, hooks and behaviours</li>
           <li>Routing: choosing the runtime or agent for a task, with the reason recorded</li>
           <li>A command-line interface</li>
           <li>A public, signed download of the installer</li>
@@ -411,7 +412,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
       <div id="beta-app" class="beta-app" ref="{{ betaRef }}">
         <p class="beta-nojs">Registration needs JavaScript. Turn it on in your browser and reload this page.</p>
       </div>
-      <p style="margin:18px 0 0;font-size:14px;line-height:1.6;color:#868B87">Until there is a public build, follow the project on <a href="https://instagram.com/_cortexai" rel="me noopener" style="text-decoration:underline;text-underline-offset:3px">Instagram</a>, <a href="https://x.com/CortexDevs" rel="me noopener" style="text-decoration:underline;text-underline-offset:3px">X</a>X/Twitter</a> and <a href="https://youtube.com/@withcortex-ai" rel="me noopener" style="text-decoration:underline;text-underline-offset:3px">YouTube</a>, or read the <a href="/docs/" style="text-decoration:underline;text-underline-offset:3px">documentation</a>.</p>
+      <p style="margin:18px 0 0;font-size:14px;line-height:1.6;color:#868B87">Until there is a public build, follow the project on <a href="https://instagram.com/_cortexai" rel="me noopener" style="text-decoration:underline;text-underline-offset:3px">Instagram</a>, <a href="https://x.com/CortexDevs" rel="me noopener" style="text-decoration:underline;text-underline-offset:3px">X</a> and <a href="https://youtube.com/@withcortex-ai" rel="me noopener" style="text-decoration:underline;text-underline-offset:3px">YouTube</a>, or read the <a href="/docs/" style="text-decoration:underline;text-underline-offset:3px">documentation</a>.</p>
     </div>
   </div>
 </section>
@@ -421,6 +422,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
   <div style="max-width:1360px;margin:0 auto;display:flex;flex-wrap:wrap;gap:20px 48px;align-items:center;font-size:13px;line-height:1.55;color:#868B87">
     <a href="#top" aria-label="Cortex, back to top" style="display:flex;align-items:center;gap:10px;color:#F2F3F2"><img src="/assets/logo.png" alt="" style="width:18px;height:18px;display:block"><span style="font-size:12px;font-weight:600;letter-spacing:0.18em">CORTEX</span></a>
     <span>A control plane for coding agents. Windows, v0.2.0, early development.</span>
+    <a href="/politica-de-privacidade" style="text-decoration:underline;text-underline-offset:3px">Privacy policy</a>
     <span style="flex:1 1 420px;max-width:620px;margin-left:auto">Claude Code, Codex and OpenCode are products of their respective owners. Cortex is independent and is not affiliated with or endorsed by them.</span>
   </div>
 </footer>
