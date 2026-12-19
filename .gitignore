@@ -19,3 +19,8 @@
 /graft/
 # Playwright CLI output (may contain credentials)
 .playwright-cli/
+
+# Local environment files — never commit secrets (repo is public)
+.env
+.env.*
+!.env.example
