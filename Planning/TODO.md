@@ -14,14 +14,14 @@
 7. Antes de encerrar: `git diff --check`, revisão do diff, lista de arquivos alterados e registro do que não foi verificado.
 8. Ao encerrar, deixe uma linha para o próximo pacote: `Config: Model: [modelo] | Effort: [esforço] | Reason: [motivo]`.
 
-## Snapshot (2026-10-18)
+## Snapshot (2026-10-18, histórico — WP-04 e WP-05 concluídos depois; ver Planning/baseline.md)
 
 - Linha de base registrada no QA de 2026-10-17 (não reexecutada): Rust 790 passando, UI 409 passando, 0 falhas.
 - `Planning/` sem alterações não commitadas. Há alterações em landing, commercial, skills e documentos de produção (D-07).
 - Linha de base 2026-10-18 (WP-01): Rust 931 passando, 8 ignorados, 0 falhas; clippy limpo.
 - Linha de base 2026-10-18 (WP-02): `cargo test --workspace --exclude cortex-desktop --no-fail-fast` 932 passando, 8 ignorados, 0 falhas (33 suítes); `cargo test -p cortex-desktop` 49 + 1 (binário real) passando; clippy limpo. Uma execução anterior do workspace falhou em `idle::tests::an_agent_busy_with_a_task_is_not_released` (ver candidatos de WP-02).
 - Linha de base 2026-10-19 (WP-03, com os defeitos achados corrigidos): `cargo test --workspace --exclude cortex-desktop --no-fail-fast` 952 passando, 8 ignorados, 0 falhas (33 suítes); `cargo test -p cortex-desktop` 49 + 1; clippy limpo.
-- Próximo pacote recomendado: **WP-04** (D-07 aprovada em 2026-10-19).
+- Próximo pacote recomendado na época: **WP-04** (D-07 aprovada em 2026-10-19). WP-04 e WP-05 foram concluídos em 2026-10-19 (Planning/baseline.md).
 
 ## Decisões tomadas (2026-10-19)
 
@@ -141,7 +141,7 @@ Cada pacote traz: objetivo, motivo, escopo (dentro e fora), aceite, validação,
 - **Verificação (2026-10-19, árvore final, comandos reexecutados depois da última alteração de código):** `cargo clippy --workspace --all-targets -- -D warnings` limpo. `cargo test -p cortex-infrastructure` 164 passando; `-p cortex-application` 227; `-p cortex-bootstrap` 106 passando e 8 ignorados (inclui as 19 mortes reais de `kill_recovery`, que passam com a varredura nova). `cargo test --workspace --exclude cortex-desktop --no-fail-fast` 952 passando, 8 ignorados, 0 falhas, 33 suítes (935 no fim da primeira rodada, 932 na linha de base de WP-02). `cargo test -p cortex-desktop` 49 + 1 passando. Medição pelo clippy repetida: 22 `expect`, 0 `unwrap`, 0 `undocumented_unsafe_blocks`. `cargo fmt -p cortex-infrastructure -- --check` limpo; em `cortex-application` só restam as diferenças que já existiam (`runtimes.rs`: `list_runtime_models` e seus testes; `setup.rs`: `models_unavailable`), que entram em WP-05.
 - **Não verificado:** o código `cfg(not(windows))` só foi conferido por tipos (três blocos extraídos para um crate de teste), nunca executado. A troca de PID é simulada por uma listagem injetada, não vista acontecer; a recusa de thread, pelo `Spawn` trocável, não por esgotamento real do SO; o `ACCESS_DENIED` de um descendente real (processo de outro nível de integridade) não foi exercitado, só o caminho que recebe um handle somente leitura. Nenhuma execução no app real: as mortes do harness (`kill_recovery`) são o que exercita a recuperação com processos de verdade.
 
-### WP-04 — Alinhar documentação e árvore com o código
+### WP-04 — Alinhar documentação e árvore com o código (concluído em 2026-10-19; ver Planning/baseline.md)
 
 - **Objetivo:** README, guia do usuário e referência refletem o estado verificado.
 - **Motivo:** divergências conhecidas: 14 contra 15 ferramentas MCP; painéis "inertes" que o commit `f6076cf` mudou; referências a "Sessão N" no README; a afirmação de que não há CI.
@@ -155,7 +155,7 @@ Cada pacote traz: objetivo, motivo, escopo (dentro e fora), aceite, validação,
 - **Dependências:** nenhuma. D-07 aprovada.
 - **Config:** **Model:** Sonnet 5.5 · **Effort:** medium · **Reason:** edição documental com conferência mecânica contra o código.
 
-### WP-05 — Linha de base reproduzível
+### WP-05 — Linha de base reproduzível (concluído em 2026-10-19; resultados em Planning/baseline.md)
 
 - **Objetivo:** um conjunto de comandos e um roteiro produzem o mesmo resultado em qualquer revisão.
 - **Escopo:** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace --exclude cortex-desktop`; `cargo test -p cortex-desktop`; em `apps/desktop/ui`, `npm run typecheck` e `npm test`. Registrar resultados, com data e commit, em documento de linha de base. Executar o roteiro de regressão do Plan §7 no app real.
@@ -253,6 +253,5 @@ Concluído e verificado conforme §2 do Plan. Registros completos nos ADRs citad
 
 Ao concluir um pacote, deixe a linha de configuração do pacote seguinte.
 
-**Próximo pacote recomendado:** WP-04 (depende de D-07, a triagem da árvore não commitada, que é decisão do usuário).
+**Próximo pacote recomendado:** nenhum definido aqui. WP-06 tem resultado registrado e WP-07 está implementado com pendências de validação (ver as entradas); WP-08/WP-09 dependem de decisão e de execuções reais. Escolha pelo estado real do repositório, não por este arquivo.
 
-**Config:** Model: Sonnet 5.5 (`sonnet`) | Effort: medium | Reason: edição documental com conferência mecânica contra o código.
