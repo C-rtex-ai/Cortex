@@ -3,11 +3,17 @@
 Static public page for Cortex, built with Vite. `index.html` is a design export: its runtime (`public/support.js`) loads React and Babel from unpkg in the browser. Decision record: [ADR 0007](../../docs/adr/0007-landing-page.md).
 
 ```bash
-npm install
-npm run dev      # http://localhost:5173
-npm run build    # output in dist/
-npm run preview  # serves dist/
+npm install            # Node ^22.22.2, ^24.15.0 or >=26 (see engines)
+npm run dev            # http://localhost:5173
+npm test               # vitest: beta form logic (src/beta.test.js)
+npm run test:functions # node --test: beta Edge Function handler
+npm run test:scripts   # node --test: installer-metadata script
+npm run build          # vite build + docs site into dist/ (dist/docs)
+npm run preview        # serves dist/
 ```
+
+Run the three test commands and `npm run build` after touching this
+package; no workflow runs them on pull requests.
 
 - `index.html` and the files it loads (`public/support.js`, `public/beta/`, `public/assets/`, `public/shots/`) come from the design export; replace them as one set.
 - `public/mobile.html` is the phone page: static HTML and CSS, no JavaScript, no scroll motion, no beta form. A script in `index.html`'s head sends viewports up to 767 px wide there; `/?desktop` opts out. Its copy comes from `index.html`, so the content rule below applies to both.

@@ -19,7 +19,7 @@ Você está numa sessão headless encadeada por um hook. **Ninguém vai responde
 2. Escolha a próxima sessão `[ ]` pelo mapa de dependências, pelo trabalho já feito, pelas decisões anteriores (ADRs em `docs/adr/`) e pelo estado real do código. Não escolha pela ordem textual.
 3. Do `Planning/Plan.md`, leia apenas as seções citadas pela sessão escolhida, e só quando a sessão não bastar.
 4. Leia as skills relevantes. São arquivos do repositório, leia com Read:
-   - `.claude/skills/cortex-code-quality/cortex-code-quality/SKILL.md`;
+   - `.claude/skills/cortex-code-quality/SKILL.md`;
    - `.claude/skills/cortex-agent-runtime/SKILL.md`, se houver runtime;
    - `.claude/skills/cortex-interface/SKILL.md`, se houver UI.
 

@@ -1,7 +1,8 @@
 # Contributing to Cortex
 
 Thanks for your interest in Cortex. This is a small, solo-maintained
-project, so please read this before opening a pull request.
+project, so please read this before opening a pull request. By
+participating you agree to the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
@@ -29,7 +30,17 @@ under other licenses (including commercial ones).
 
 Prerequisites and build steps are in
 [docs/development.md](docs/development.md). In short: Rust 1.89+ with
-the Tauri 2 Windows prerequisites, and Node.js with npm for the UI.
+the Tauri 2 Windows prerequisites, and Node.js with npm for the UI
+(the UI and landing tests need Node `^22.22.2`, `^24.15.0` or
+`>=26.0.0`; each `package.json` declares its range in `engines`).
+
+The repository also carries the maintainer's graft setup
+(`.mcp.json`, the hooks in `.claude/settings.json`, the skill in
+`.claude/skills/graft/` and the index in `graft/`). Graft is
+optional: it is not a prerequisite to build, test or contribute,
+and nothing in the validation below needs it. If you do not have
+the `graft` command installed, decline the project MCP server
+when your agent asks and search the code the usual way.
 
 Before opening a pull request, make sure these pass:
 

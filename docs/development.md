@@ -25,6 +25,7 @@ Workspace members are listed in the root `Cargo.toml` (edition 2024, `rust-versi
 | `cortex-infrastructure` | `crates/cortex-infrastructure` | Port implementations: file storage with atomic writes, JSON-lines logger, in-memory event bus, Process Manager (Job Objects, ConPTY, orphan reconciliation), instance lock, directories, `config.json` loading, repositories, OAuth store, secrets, clock and ids. |
 | `cortex-runtime-claude-code`, `-codex`, `-opencode` | `crates/cortex-runtime-*` | One adapter per CLI. The only code that knows executables, flags and protocols. |
 | `cortex-mcp` | `crates/cortex-mcp` | MCP server over HTTP on `127.0.0.1` (std sockets, one thread per connection). Holds no state or business rule. |
+| `cortex-cli` | `crates/cortex-cli` | The `cortex` collaboration command agents use to see peers, message them and delegate work (ADR 0035). A standalone client of the local MCP endpoint: depends on no Cortex crate, only `serde_json` and the standard library. In the source tree but not a workspace member yet, and not shipped in the installer. |
 | `cortex-bootstrap` | `crates/cortex-bootstrap` | Composition root. `start` / `start_with` wire every layer and return a `RunningCore`; `shutdown` drains and stops it. |
 | `cortex-desktop` | `apps/desktop/src-tauri` | Tauri 2 host. `CoreState` holds the Core, 28 `#[tauri::command]`s (listed in `main.rs`) map to `CortexApi` calls, and `events.rs` forwards a subset of Core events to the window as `cortex://event`. |
 | UI | `apps/desktop/ui` | React 19, TypeScript, Vite, Vitest. Talks to the host only through `src/api/tauriClient.ts`. Frameless window with its own title bar (`WindowControls.tsx`, `DesktopWindowProvider.tsx`). |
@@ -41,6 +42,7 @@ cortex-mcp ──────► cortex-application
 cortex-bootstrap ► domain, application, infrastructure, mcp and the three adapters
 cortex-application, cortex-infrastructure, cortex-runtime-* ──► cortex-domain only
 cortex-domain ───► nothing in Cortex
+cortex-cli ──────► nothing in Cortex (MCP wire protocol only)
 ```
 
 Enforced by `cargo test -p cortex-bootstrap --test architecture` (`tests/architecture.rs`):
@@ -80,9 +82,7 @@ credential) read and use the message bus (`post_message`, `ack_message`;
 port or the token record fails, the Core logs `mcp.start_failed` and runs without MCP. Details and
 threat model: [ADR 0008](adr/0008-mcp-server.md), [ADR 0010](adr/0010-mcp-acesso-remoto-oauth.md).
 
-**CLI.** **Not implemented.** The workspace has one binary, `cortex-desktop`. The `cortex` CLI is
-planned (see `Planning/Plan.md`), including the open decision on how it reaches the Core
-without a second owner of the data directory.
+**CLI.** There is no general `cortex` command-line tool for users; that remains planned (see `Planning/Plan.md`). What exists in source is the agents' collaboration command (`crates/cortex-cli`, ADR 0035): Cortex puts it first on a collaborating session's `PATH` with a session endpoint and credential (`CORTEX_MCP_URL`, `CORTEX_MCP_TOKEN`), and each command is one call of an MCP tool, so it never opens the data directory itself. It is not a workspace member yet and the installer does not ship it.
 
 ## 4. Agent lifecycle and process management
 

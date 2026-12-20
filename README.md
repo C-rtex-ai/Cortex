@@ -42,6 +42,7 @@ A Rust workspace with strict layering, plus a React/TypeScript UI:
 | `crates/cortex-infrastructure` | Config, data directory, instance lock, logs, process, PTY and storage implementations |
 | `crates/cortex-runtime-claude-code`, `-codex`, `-opencode` | Runtime adapters; only they know their CLI |
 | `crates/cortex-mcp` | MCP server (Streamable HTTP, OAuth 2.1 for remote clients) |
+| `crates/cortex-cli` | The `cortex` collaboration command for agents (ADR 0035); standalone MCP client, not shipped in the installer yet |
 | `crates/cortex-bootstrap` | Composition root: builds the Core and drives startup, ready, drain, stop |
 | `apps/desktop/src-tauri` | `cortex-desktop`: Tauri 2 host and IPC commands |
 | `apps/desktop/ui` | React UI; reaches the Core only through Tauri IPC |

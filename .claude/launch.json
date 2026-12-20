@@ -23,7 +23,7 @@
         "--prefix",
         "apps/docs",
         "run",
-        "preview",
+        "dev",
         "--",
         "--port",
         "4174",

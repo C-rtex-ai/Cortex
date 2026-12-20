@@ -10,7 +10,6 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
 const outDir = path.resolve(here, "../generated");
 const iconSource = path.join(repo, "apps/desktop/src-tauri/icons/icon.ico");
-const FILE_TITLE = "File in the Cortex repository";
 const warned = new Set();
 const warn = (message) => {
   if (!warned.has(message)) {
@@ -94,7 +93,7 @@ function renderMarkdown(page, ctx) {
     headings.push({ depth: t.depth, text: t.plainText, id: t.id });
   });
 
-  // Links between sources become links between pages; other repository files become plain text (the repository is private).
+  // Links between sources become links between pages; other repository files link to GitHub (the repository is public).
   function link({ href, title, tokens: inline }) {
     const inner = this.parser.parseInline(inline);
     const attr = title ? ` title="${esc(title)}"` : "";
@@ -119,7 +118,9 @@ function renderMarkdown(page, ctx) {
     const text = /^[\w./-]+\.md$/i.test(squash(plain(inline))) ? esc(dest?.label ?? "") : "";
     if (dest) return `<a href="${esc(pageHref(dest) + hash)}"${attr}>${text || inner}</a>`;
     if (ctx.missing.has(resolved)) warn(`${page.source}: link to ${resolved} left as plain repo path (page not generated)`);
-    return `<span class="repo-path" title="${FILE_TITLE}">${inner}</span>`;
+    if (resolved.startsWith("../")) return inner;
+    const kind = decoded.endsWith("/") ? "tree" : "blob";
+    return `<a href="https://github.com/C-rtex-ai/Cortex/${kind}/main/${encodeURI(resolved)}${hash}" rel="noopener"${attr}>${inner}</a>`;
   }
 
   marked.use({

@@ -446,8 +446,7 @@ kbd {
   color: var(--text-secondary);
 }
 
-.doc code,
-.repo-path {
+.doc code {
   font: 400 0.88em/1.5 var(--font-mono);
   overflow-wrap: break-word;
 }
@@ -457,22 +456,6 @@ kbd {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--elevated);
-}
-
-/* A link to a repository file that is not a page: plain text, never a link (the repository is private). */
-.repo-path {
-  padding: 1px 5px;
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--text-secondary);
-  cursor: help;
-}
-
-.repo-path code {
-  padding: 0;
-  border: 0;
-  background: none;
-  font-size: 1em;
 }
 
 /* Code blocks: monochrome, no highlighting */

@@ -23,7 +23,7 @@ Before implementing:
 - No "flexibility" or "configurability" that wasn't requested.
 - No error handling for impossible scenarios.
 - If you write 200 lines and it could be 50, rewrite it.
-- use graft tools to read & search for files
+- use graft tools to read & search for files when graft is available (it is optional for contributors; see CONTRIBUTING.md)
 - 
 Ask yourself: "Would a senior engineer say this is overcomplicated?" If yes, simplify.
 

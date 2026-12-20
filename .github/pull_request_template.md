@@ -13,6 +13,8 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --exclude cortex-desktop
 npm run typecheck && npm test   (in apps/desktop/ui)
+npm test && npm run test:functions && npm run test:scripts && npm run build   (in apps/landing, if touched)
+npm run build && npm run check   (in apps/docs, if docs or published Markdown touched)
 Say explicitly what you did not run. -->
 
 ## Checklist

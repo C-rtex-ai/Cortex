@@ -3,3 +3,6 @@ contact_links:
   - name: Report a security vulnerability
     url: https://github.com/C-rtex-ai/Cortex/blob/main/SECURITY.md
     about: Please do not open a public issue for security problems — report them privately as SECURITY.md describes.
+  - name: Ask a question or get help
+    url: https://github.com/C-rtex-ai/Cortex/blob/main/SUPPORT.md
+    about: Read SUPPORT.md first — documentation, what to include in a report, and where each kind of question goes.
