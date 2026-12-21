@@ -1029,7 +1029,7 @@ describe("download panel", () => {
     expect(t).toContain("does not give you an account, a subscription or API credits");
     expect(t).not.toContain("v0.1.0");
     const docs = [...h.root.querySelectorAll("a")].find((a) => a.textContent === "Installation and troubleshooting");
-    expect(docs.getAttribute("href")).toBe("/docs/installation.html#install-with-the-windows-installer");
+    expect(docs.getAttribute("href")).toBe("/docs/installation#install-with-the-windows-installer");
     expect(btn(h.root, "Download for Windows").disabled).toBe(false);
   });
 

@@ -20,5 +20,5 @@ cpSync(built, target, { recursive: true });
 console.log(`docs copied to ${target}`);
 
 // The sitemap lists the landing and every docs page at the URL the host serves (no ".html").
-const urls = [`${site}/`, `${site}/politica-de-privacidade`, ...readdirSync(built).filter((f) => f.endsWith(".html")).sort().map((f) => `${site}/docs/${f === "index.html" ? "" : f.slice(0, -5)}`)];
+const urls = [`${site}/`, `${site}/politica-de-privacidade`, `${site}/claude-code-agent-teams`, `${site}/ai-agent-orchestrator`, `${site}/desktop-app-for-ai-agents`, ...readdirSync(built).filter((f) => f.endsWith(".html")).sort().map((f) => `${site}/docs/${f === "index.html" ? "" : f.slice(0, -5)}`)];
 writeFileSync(new URL("../dist/sitemap.xml", import.meta.url), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `  <url><loc>${u}</loc></url>`).join("\n")}\n</urlset>\n`);

@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI agent orchestrator for coding agents on Windows — Cortex</title>
+<meta name="description" content="Cortex Orchestrator is open source and runs Claude Code, Codex and OpenCode as processes it owns, with real agent state, evidence-checked tasks and a local MCP server with 32 tools.">
+<link rel="canonical" href="https://cortex-ai.pntr.dev/ai-agent-orchestrator">
+<meta name="theme-color" content="#0D0F0E">
+<meta name="color-scheme" content="dark">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Cortex Orchestrator">
+<meta property="og:title" content="AI agent orchestrator for coding agents on Windows — Cortex">
+<meta property="og:description" content="Cortex Orchestrator is open source and runs Claude Code, Codex and OpenCode as processes it owns, with real agent state, evidence-checked tasks and a local MCP server with 32 tools.">
+<meta property="og:url" content="https://cortex-ai.pntr.dev/ai-agent-orchestrator">
+<meta property="og:image" content="https://cortex-ai.pntr.dev/og.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Cortex — Windows app that runs Claude Code, Codex and OpenCode as owned processes">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="AI agent orchestrator for coding agents on Windows — Cortex">
+<meta name="twitter:image" content="https://cortex-ai.pntr.dev/og.png">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" href="/favicon.ico">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#0D0F0E;color:#F2F3F2;font-family:Inter,system-ui,-apple-system,'Segoe UI',sans-serif;line-height:1.65}
+main{max-width:760px;margin:0 auto;padding:48px 24px 80px}
+header{border-bottom:1px solid #1C201D}
+header .wrap{max-width:760px;margin:0 auto;padding:16px 24px;display:flex;align-items:center;justify-content:space-between}
+.brand{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600;letter-spacing:.16em;color:#F2F3F2;text-decoration:none}
+.brand img{display:block;width:20px;height:20px}
+nav a{font-size:14px;color:#A5AAA6;text-decoration:none}
+h1{font-size:clamp(34px,6vw,52px);line-height:1.05;letter-spacing:-.02em;margin:24px 0 20px}
+h2{font-size:21px;margin:40px 0 14px;padding-bottom:8px;border-bottom:2px solid #315C46}
+p,li{font-size:16px;color:#E4E7E4}
+.lead{font-size:18px;color:#A5AAA6}
+a{color:#9FC7AF}
+:focus-visible{outline:2px solid #5E9E7A;outline-offset:2px}
+.cta{display:inline-block;margin-top:12px;padding:10px 18px;background:#315C46;color:#F3F6F4;border-radius:6px;font-weight:600;text-decoration:none}
+footer{border-top:1px solid #1C201D;padding:32px 24px 48px;font-size:13px;line-height:1.6;color:#868B87}
+footer .wrap{max-width:760px;margin:0 auto}
+footer a{color:#868B87}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="Cortex, home"><img src="/assets/logo.png" alt="" width="20" height="20"><span>CORTEX</span></a>
+    <nav aria-label="Primary"><a href="/docs/">Documentation</a></nav>
+  </div>
+</header>
+<main>
+<h1>An AI agent orchestrator that owns the processes, not just the prompts</h1>
+<p class="lead">Most orchestrators send prompts and hope. Cortex starts, stops, restarts and pauses the actual CLI processes — Claude Code, Codex and OpenCode — and tracks each agent's state (CREATED, STARTING, READY, BUSY, PAUSED, STOPPED, FAILED, CRASHED) from the process, not from a log line.</p>
+<h2>How orchestration works here</h2>
+<ul>
+<li>The orchestrator role coordinates the other agents without touching the project itself.</li>
+<li>An objective becomes tasks, each taken by an eligible READY agent, and a task is only marked done after its evidence is checked.</li>
+<li>Agents message each other, and external tools can drive the same operations through the local MCP server with 32 tools.</li>
+</ul>
+<h2>Why local</h2>
+<p>Bring your own accounts and keys: the agents run on your machine with your CLI sign-ins, and your code does not leave it through the app. Cortex is open source under AGPL-3.0, with the code public on GitHub.</p>
+<h2>Limits, stated plainly</h2>
+<p>Windows only, v0.2.0 early development, unsigned installer, beta with 15 spots. Structured agents cannot answer approval prompts. The <a href="/docs/reference">command reference</a> lists every MCP tool, and the <a href="/claude-code-agent-teams">agent teams</a> and <a href="/desktop-app-for-ai-agents">desktop app</a> pages cover the other angles.</p>
+<p><a class="cta" href="/#beta">Join the beta — 15 spots</a></p>
+</main>
+<footer>
+  <div class="wrap">
+    <p>A control plane for coding agents. Windows, v0.2.0, early development.</p>
+    <p><a href="/ai-agent-orchestrator">AI agent orchestrator</a> · <a href="/claude-code-agent-teams">Claude Code agent teams</a> · <a href="/desktop-app-for-ai-agents">Desktop app for AI agents</a> · <a href="/docs/user-guide">User guide</a> · <a href="/docs/installation">Installation</a> · <a href="/politica-de-privacidade">Privacy policy</a></p>
+    <p>Claude Code, Codex and OpenCode are products of their respective owners. Cortex is independent and is not affiliated with or endorsed by them. Cortex runs AI models you configure with your own keys. Model output can be wrong — review changes before you merge them.</p>
+  </div>
+</footer>
+</body>
+</html>

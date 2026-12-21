@@ -1,6 +1,14 @@
 # Cortex
 
-Cortex is a Windows desktop application that runs AI coding-agent CLIs (Claude Code, Codex, OpenCode) as managed "agents" and controls them from one window. Version 0.2.0, distributed as an unsigned per-user Windows installer (`Cortex_0.2.0_x64-setup.exe`) or built from source.
+Cortex is an [AI agent orchestrator for Windows](https://cortex-ai.pntr.dev/ai-agent-orchestrator) that runs AI coding-agent CLIs (Claude Code, Codex, OpenCode) as managed "agents" and controls them from one window. Site and beta: [cortex-ai.pntr.dev](https://cortex-ai.pntr.dev/). Version 0.2.0, distributed as an unsigned per-user Windows installer (`Cortex_0.2.0_x64-setup.exe`) or built from source.
+
+<p align="center">
+  <img src="apps/landing/public/shots/fig-agents@2x.webp" width="1280" alt="The Cortex Agents screen with Claude Code, Codex and OpenCode agents during a recorded run.">
+</p>
+
+*The Agents screen during a run recorded in Cortex on 13 Oct 2026, in
+the real app. The agents' output is real; the project is a small
+example service with two planted bugs.*
 
 ## What problem it solves
 
@@ -28,7 +36,7 @@ The full list is in the [user guide](docs/user-guide.md).
 ## Platform and prerequisites
 
 - Windows x64 with the Microsoft Edge WebView2 runtime (the installer adds it when missing). Developed and tested on Windows 11; Windows 10 version 1809 or later is expected to work but is untested.
-- To build from source: Rust 1.89 or newer (the development machine uses `x86_64-pc-windows-msvc`) with the Tauri 2 Windows prerequisites, and Node.js with npm (20.19+ or 22.12+ to build the UI; the UI tests need a newer Node, see [docs/installation.md](docs/installation.md)).
+- To build from source: Rust 1.89 or newer (the development machine uses `x86_64-pc-windows-msvc`) with the Tauri 2 Windows prerequisites, and Node.js with npm for the UI (Node `^22.22.2`, `^24.15.0` or `>=26.0.0`, as declared in `apps/desktop/ui/package.json` `engines`; the repository `.nvmrc` pins Node 24). `vite build` alone accepts older Node (`^20.19.0` or `>=22.12.0`), but the locked test dependencies do not — see [docs/installation.md](docs/installation.md).
 - At least one agent CLI installed and logged in as the Windows user that runs Cortex. None is needed to start Cortex.
 
 ## Architecture
@@ -110,6 +118,17 @@ Current status, work packages and decisions are in [Planning/TODO.md](Planning/T
 
 Whatever is not built yet is a plan, not a feature.
 
+## Contributing and support
+
+- [CONTRIBUTING.md](CONTRIBUTING.md): prerequisites, validation
+  commands per area, and how to propose a change
+- [SUPPORT.md](SUPPORT.md): where to ask a question or report that
+  something does not work
+- [SECURITY.md](SECURITY.md): report vulnerabilities privately,
+  never in a public issue
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): expected behaviour and
+  how to report abuse
+
 ## License
 
 Cortex is open source under the [GNU Affero General Public License v3.0](LICENSE)
@@ -119,3 +138,5 @@ with source available to anyone who interacts with them over a network, and the
 copyright and license notices are preserved. Closed-source copies or rebranded
 proprietary versions are not permitted. A separate commercial license is
 available from the author for uses that cannot comply with the AGPL.
+
+Copyright (C) 2026 Artur João Darós.

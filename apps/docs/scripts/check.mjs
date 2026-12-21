@@ -1,5 +1,5 @@
 // Validates apps/docs/dist: every local href/src resolves to a file, every #anchor exists on its target page,
-// no link still points at a .md file, nothing loads from outside, and every search entry points at a real page and anchor.
+// no link still points at a .md file, nothing loads from outside, every page carries its title, description, canonical and Open Graph tags, and every search entry points at a real page and anchor.
 // Exits non-zero with the list of problems.
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
@@ -27,14 +27,28 @@ const pages = files.filter((f) => f.endsWith(".html"));
 const idsByPage = new Map();
 for (const page of pages) {
   const ids = new Set();
-  for (const [, id] of readFileSync(page, "utf8").matchAll(/\sid=["']([^"']*)["']/g)) {
+  const html = readFileSync(page, "utf8");
+  // The head the generator promises: a template edit that drops one of
+  // these otherwise passes here and only surfaces in search results.
+  for (const [label, pattern] of [
+    ["title", /<title>[^<]+<\/title>/],
+    ["meta description", /<meta name="description" content="[^"]+" \/>/],
+    ["canonical", /<link rel="canonical" href="https:\/\/cortex-ai\.pntr\.dev\/docs\/[^"]*" \/>/],
+    ["og:title", /<meta property="og:title" content="[^"]+" \/>/],
+    ["og:description", /<meta property="og:description" content="[^"]+" \/>/],
+    ["og:url", /<meta property="og:url" content="https:\/\/cortex-ai\.pntr\.dev\/docs\/[^"]*" \/>/],
+    ["og:image", /<meta property="og:image" content="https:\/\/cortex-ai\.pntr\.dev\/og\.png" \/>/],
+  ]) {
+    if (!pattern.test(html)) fail(rel(page), `missing or empty ${label}`);
+  }
+  for (const [, id] of html.matchAll(/\sid=["']([^"']*)["']/g)) {
     if (ids.has(id)) fail(rel(page), `duplicate id "${id}"`);
     ids.add(id);
   }
   idsByPage.set(page, ids);
 }
 if (!pages.some((p) => rel(p) === "index.html")) fail("dist", "index.html is missing");
-for (const required of ["search-index.json", "favicon.ico"]) {
+for (const required of ["search-index.json", "favicon.ico", "favicon.svg"]) {
   if (!existsSync(path.join(dist, required))) fail("dist", `${required} is missing`);
 }
 

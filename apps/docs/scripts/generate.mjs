@@ -10,6 +10,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
 const outDir = path.resolve(here, "../generated");
 const iconSource = path.join(repo, "apps/desktop/src-tauri/icons/icon.ico");
+const svgIconSource = path.join(repo, "apps/landing/public/favicon.svg");
 const warned = new Set();
 const warn = (message) => {
   if (!warned.has(message)) {
@@ -254,16 +255,21 @@ function pageHtml(page, pages, version) {
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#0D0F0E" />
-    <title>${esc(page.label)} | Cortex docs</title>
+    <title>${esc(page.label)} | Cortex Orchestrator docs</title>
     <meta name="description" content="${esc(description)}" />
     <link rel="canonical" href="${pageUrl(page)}" />
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Cortex docs" />
-    <meta property="og:title" content="${esc(`${page.label} | Cortex docs`)}" />
+    <meta property="og:site_name" content="Cortex Orchestrator docs" />
+    <meta property="og:title" content="${esc(`${page.label} | Cortex Orchestrator docs`)}" />
     <meta property="og:description" content="${esc(description)}" />
     <meta property="og:url" content="${pageUrl(page)}" />
     <meta property="og:image" content="${site}/og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Cortex — Windows app that runs Claude Code, Codex and OpenCode as owned processes" />
     <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
     <script>document.documentElement.classList.add("js");</script>
     <script type="module" src="/src/main.js"></script>
@@ -333,6 +339,7 @@ function main() {
   for (const p of present) writeFileSync(path.join(outDir, p.out), pageHtml(p, present, version));
   writeFileSync(path.join(outDir, "public", "search-index.json"), JSON.stringify(index));
   copyFileSync(iconSource, path.join(outDir, "public", "favicon.ico"));
+  copyFileSync(svgIconSource, path.join(outDir, "public", "favicon.svg"));
   mkdirSync(path.join(outDir, "public", "img"), { recursive: true });
   for (const [name, file] of ctx.images) copyFileSync(file, path.join(outDir, "public", "img", name));
   console.log(`generated ${present.length} pages and ${index.length} search entries (Cortex ${version})`);

@@ -3,17 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cortex: more agents won't fix a coordination problem</title>
-<meta name="description" content="Windows app that runs Claude Code, Codex and OpenCode as processes it owns, shows each agent's real state and runs tasks across them. Early development.">
+<title>Cortex Orchestrator — run Claude Code, Codex and OpenCode agents on Windows</title>
+<meta name="description" content="Cortex Orchestrator is a Windows desktop app that runs Claude Code, Codex and OpenCode as managed agents it owns, shows each agent's real state, runs tasks across runtimes and exposes a local MCP server with 32 tools. Early development, open source (AGPL-3.0).">
 <link rel="canonical" href="https://cortex-ai.pntr.dev/">
 <meta name="theme-color" content="#0D0F0E">
 <meta name="color-scheme" content="dark">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://cortex-ai.pntr.dev/">
-<meta property="og:site_name" content="Cortex">
-<meta property="og:title" content="More agents won't fix a coordination problem. Cortex">
+<meta property="og:site_name" content="Cortex Orchestrator">
+<meta property="og:title" content="Cortex Orchestrator for Windows">
 <meta property="og:description" content="Claude Code, Codex and OpenCode as owned processes, with real state, tasks across runtimes and an MCP server. Windows, early development.">
 <meta property="og:image" content="https://cortex-ai.pntr.dev/og.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Cortex — Windows app that runs Claude Code, Codex and OpenCode as owned processes">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Cortex Orchestrator for Windows">
+<meta name="twitter:image" content="https://cortex-ai.pntr.dev/og.png">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="icon" href="/favicon.ico">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -27,6 +34,7 @@ body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 Inter,system-
 a{color:var(--text);text-decoration:underline;text-decoration-color:#4A4F4B;text-underline-offset:3px}
 a:active{color:#9FC7AF}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.skip{position:absolute;left:-9999px;top:8px;z-index:60;padding:8px 12px;background:#151816;border:1px solid var(--border);border-radius:6px;color:var(--text);text-decoration:none}.skip:focus{left:16px}
 ::selection{background:#315C46;color:var(--text)}
 .wrap{max-width:560px;margin:0 auto;padding:0 20px}
 header{border-bottom:1px solid var(--line)}
@@ -68,20 +76,21 @@ footer .brand img{width:18px;height:18px}
 </style>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 <header>
   <div class="wrap">
-    <a class="brand" href="/mobile.html" aria-label="Cortex, back to top"><img src="/assets/logo.png" alt="" width="20" height="20"><span>CORTEX</span></a>
+    <a class="brand" href="/mobile" aria-label="Cortex, back to top"><img src="/assets/logo.png" alt="" width="20" height="20"><span>CORTEX</span></a>
     <nav aria-label="Primary"><a href="/docs/">Documentation</a></nav>
   </div>
 </header>
 
-<main>
+<main id="main">
   <div class="wrap hero">
     <p class="label">Windows · v0.2.0 · early development</p>
     <h1>More agents won't fix a coordination problem.</h1>
     <p class="lead">Your coding agents can work independently. The hard part is making their work move in one direction.</p>
     <figure>
-      <img src="/shots/fig-agents@2x.webp" width="1280" height="800" alt="The Cortex Agents screen with Claude Code, Codex and OpenCode agents during a recorded run.">
+      <img src="/shots/fig-agents@2x.webp" width="1280" height="800" fetchpriority="high" alt="The Cortex Agents screen with Claude Code, Codex and OpenCode agents during a recorded run.">
       <figcaption>The Agents screen during a run recorded in Cortex on 13 Oct 2026, in the real app. The agents' output is real; the project is a small example service with two planted bugs.</figcaption>
     </figure>
   </div>
@@ -158,10 +167,10 @@ footer .brand img{width:18px;height:18px}
 
 <footer>
   <div class="wrap">
-    <a class="brand" href="/mobile.html" aria-label="Cortex, back to top"><img src="/assets/logo.png" alt="" width="18" height="18"><span>CORTEX</span></a>
+    <a class="brand" href="/mobile" aria-label="Cortex, back to top"><img src="/assets/logo.png" alt="" width="18" height="18"><span>CORTEX</span></a>
     <p>A control plane for coding agents. Windows, v0.2.0, early development.</p>
-    <p><a href="/politica-de-privacidade">Privacy policy</a></p>
-    <p>Claude Code, Codex and OpenCode are products of their respective owners. Cortex is independent and is not affiliated with or endorsed by them.</p>
+    <p><a href="/politica-de-privacidade">Privacy policy</a> · <a href="/ai-agent-orchestrator">AI agent orchestrator</a> · <a href="/claude-code-agent-teams">Claude Code agent teams</a> · <a href="/desktop-app-for-ai-agents">Desktop app for AI agents</a> · <a href="/docs/user-guide">User guide</a> · <a href="/docs/installation">Installation</a></p>
+    <p>Claude Code, Codex and OpenCode are products of their respective owners. Cortex is independent and is not affiliated with or endorsed by them. Cortex runs AI models you configure with your own keys. Model output can be wrong — review changes before you merge them.</p>
     <p><a href="/?desktop">View the full site</a></p>
   </div>
 </footer>

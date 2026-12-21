@@ -13,7 +13,7 @@ Developed and tested on Windows 11 x64 with the `x86_64-pc-windows-msvc` Rust to
 | Microsoft Edge WebView2 runtime | Tauri 2 renders the UI with it. Microsoft preinstalls it on Windows 11. The installer downloads and runs its bootstrapper when it is missing (internet needed); a source build does not install it. |
 | Rust 1.89 or newer | `rust-version = "1.89"`, edition 2024. No `rust-toolchain` file pins it. Check with `rustc --version`. |
 | Tauri 2 Windows build prerequisites | Microsoft C++ build tools (MSVC) for the Rust toolchain. |
-| Node.js and npm | Needed only to build the UI. `vite build` requires Node `^20.19.0` or `>=22.12.0`. `npm test` (vitest, jsdom) requires `^22.22.2`, `^24.15.0` or `>=26.0.0`. |
+| Node.js and npm | Needed only to build the UI. `vite build` requires Node `^20.19.0` or `>=22.12.0`. `npm test` (vitest, jsdom) requires `^22.22.2`, `^24.15.0` or `>=26.0.0`. `.nvmrc` at the repository root pins Node 24 for version managers (nvm, fnm, Volta), matching CI. |
 | At least one agent CLI, logged in | Claude Code, Codex or OpenCode, authenticated for the Windows user that runs Cortex (see [Agent CLI prerequisites](#agent-cli-prerequisites-and-authentication)). Cortex starts without any CLI; a missing one only makes that runtime unavailable. On first start Cortex offers to install the missing ones ([First start: agent CLI setup](#first-start-agent-cli-setup)); signing in stays yours. |
 
 ## Building and running from source

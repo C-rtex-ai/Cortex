@@ -439,6 +439,11 @@ kbd {
   border-top: 1px solid var(--border);
 }
 
+.doc img {
+  max-width: 100%;
+  height: auto;
+}
+
 .doc blockquote {
   margin: 0 0 16px;
   padding-left: 16px;
@@ -851,5 +856,73 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   .js .sidenav {
     transition: none;
+  }
+}
+
+/* Print: light page, content only. The screen theme is dark, and with
+   background graphics off (the browser default) near-white text would
+   print on white; navigation chrome is not content. */
+@media print {
+  :root {
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --elevated: #f4f4f4;
+    --border: #cccccc;
+    --text: #111111;
+    --text-secondary: #444444;
+    --healthy: #1f5c3d;
+    --failure: #9c2b21;
+  }
+
+  html {
+    color-scheme: light;
+    background: #ffffff;
+  }
+
+  .topbar,
+  .sidenav,
+  .toc-col,
+  .pager,
+  .search,
+  .scrim,
+  .skip,
+  .code-copy,
+  .anchor {
+    display: none;
+  }
+
+  .layout {
+    display: block;
+    max-width: none;
+  }
+
+  .content {
+    padding: 0;
+  }
+
+  .doc,
+  .site-footer {
+    max-width: none;
+  }
+
+  .code pre,
+  .table-wrap {
+    overflow-x: visible;
+  }
+
+  .code pre {
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+  }
+
+  .doc h2,
+  .doc h3 {
+    break-after: avoid;
+  }
+
+  .code,
+  .callout,
+  .table-wrap tr {
+    break-inside: avoid;
   }
 }

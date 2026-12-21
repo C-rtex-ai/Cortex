@@ -6,7 +6,7 @@
 
 - [Cortex home](https://cortex-ai.pntr.dev/): what Cortex does, the runtimes it supports, and what works today, what has known limits and what is planned.
 - [Source code](https://github.com/C-rtex-ai/Cortex): the public repository, AGPL-3.0-only.
-- [Privacy policy](https://cortex-ai.pntr.dev/politica-de-privacidade.html): what the beta signup and the app collect, in Portuguese.
+- [Privacy policy](https://cortex-ai.pntr.dev/politica-de-privacidade): what the beta signup and the app collect, in Portuguese.
 
 ## Documentation
 

@@ -4,26 +4,50 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="google-site-verification" content="pqfWari4F9rOEa0O1BR4B4fnAvSscQU5DVyjoLXsWwI" />
-<script>if (matchMedia('(max-width: 767px)').matches && !/[?&]desktop\b/.test(location.search)) location.replace('/mobile.html')</script>
+<title>Cortex Orchestrator — run Claude Code, Codex and OpenCode agents on Windows</title>
+<meta name="description" content="Cortex Orchestrator is a Windows desktop app that runs Claude Code, Codex and OpenCode as managed agents it owns, shows each agent's real state, runs tasks across runtimes and exposes a local MCP server with 32 tools. Early development, open source (AGPL-3.0).">
+<link rel="canonical" href="https://cortex-ai.pntr.dev/">
+<meta name="theme-color" content="#0D0F0E">
+<meta name="color-scheme" content="dark">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://cortex-ai.pntr.dev/">
+<meta property="og:site_name" content="Cortex Orchestrator">
+<meta property="og:title" content="Cortex Orchestrator for Windows">
+<meta property="og:description" content="Claude Code, Codex and OpenCode as owned processes, with real state, tasks across runtimes and an MCP server. Windows, early development.">
+<meta property="og:image" content="https://cortex-ai.pntr.dev/og.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Cortex — Windows app that runs Claude Code, Codex and OpenCode as owned processes">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Cortex Orchestrator",
+  "url": "https://cortex-ai.pntr.dev/",
+  "description": "Cortex Orchestrator is a Windows desktop app that runs Claude Code, Codex and OpenCode as managed agents it owns, shows each agent's real state, runs tasks across runtimes and exposes a local MCP server with 32 tools. Early development, open source (AGPL-3.0).",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Windows",
+  "softwareVersion": "0.2.0",
+  "image": "https://cortex-ai.pntr.dev/og.png",
+  "sameAs": [
+    "https://instagram.com/_cortexai",
+    "https://x.com/CortexDevs",
+    "https://youtube.com/@withcortex-ai"
+  ]
+}
+</script>
+<script>if (matchMedia('(max-width: 767px)').matches && !/[?&]desktop\b/.test(location.search)) location.replace('/mobile')</script>
 <script src="/support.js"></script>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="icon" href="/favicon.ico">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="More agents won't fix a coordination problem. Cortex">
+<meta name="twitter:title" content="Cortex Orchestrator for Windows">
 <meta name="twitter:image" content="https://cortex-ai.pntr.dev/og.png">
 </head>
 <body>
 <x-dc>
 <helmet>
-<title>Cortex: more agents won't fix a coordination problem</title>
-<meta name="description" content="Windows app that runs Claude Code, Codex and OpenCode as processes it owns, shows each agent's real state and runs tasks across them. Early development.">
-<link rel="canonical" href="https://cortex-ai.pntr.dev/">
-<meta name="theme-color" content="#0D0F0E">
-<meta property="og:type" content="website">
-<meta property="og:url" content="https://cortex-ai.pntr.dev/">
-<meta property="og:title" content="More agents won't fix a coordination problem. Cortex">
-<meta property="og:description" content="Claude Code, Codex and OpenCode as owned processes, with real state, tasks across runtimes and an MCP server. Windows, early development.">
-<meta property="og:image" content="https://cortex-ai.pntr.dev/og.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -35,6 +59,7 @@ html,body{margin:0;background:#0D0F0E;color:#F2F3F2;font-family:'Inter',system-u
 a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
 ::selection{background:#315C46;color:#F2F3F2}
 :focus-visible{outline:2px solid #5E9E7A;outline-offset:2px}
+.skip{position:fixed;left:-9999px;top:8px;z-index:90;padding:8px 12px;background:#151816;border:1px solid #2A2E2B;border-radius:6px;color:#F2F3F2;font-size:14px}.skip:focus{left:16px}
 @keyframes cxblink{50%{opacity:0}}
 @keyframes cxpop{from{opacity:0;transform:scale(0.2)}to{opacity:1;transform:scale(1)}}
 @keyframes cxfill{from{transform:scaleX(0)}to{transform:scaleX(1)}}
@@ -47,6 +72,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
 </style>
 </helmet>
 <div style="background:#0D0F0E;color:#F2F3F2;overflow-x:clip">
+<a class="skip" href="#main">Skip to content</a>
 
 <header ref="{{ barRef }}" style="position:fixed;top:0;left:0;right:0;z-index:80;height:56px;display:flex;align-items:center;gap:28px;padding:0 clamp(16px,3vw,40px);border-bottom:1px solid transparent;transition:background-color .35s,border-color .35s">
   <a href="#top" aria-label="Cortex, back to top" style="display:flex;align-items:center;gap:10px;color:#F2F3F2">
@@ -70,7 +96,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
     <div onClick="{{ unfocus }}" style="position:absolute;inset:0;z-index:0"></div>
 
     <div ref="{{ shotRef }}" style="position:absolute;left:0;top:0;width:1280px;height:800px;transform-origin:0 0;opacity:0;z-index:1;border:1px solid #2A2E2B;border-radius:6px;overflow:hidden;background:#0D0F0E;box-shadow:0 60px 120px -40px #000">
-      <img src="/shots/fig-agents@2x.webp" width="1280" height="800" alt="The Cortex Agents screen during the recorded run: agent cards on three runtimes, one showing Claude Code's own interface, and the Orchestrator panel with the objective Charge invoice tax exactly once, completed." style="display:block;width:1280px;height:800px">
+      <img src="/shots/fig-agents@2x.webp" width="1280" height="800" fetchpriority="high" alt="The Cortex Agents screen during the recorded run: agent cards on three runtimes, one showing Claude Code's own interface, and the Orchestrator panel with the objective Charge invoice tax exactly once, completed." style="display:block;width:1280px;height:800px">
       <div ref="{{ markRef }}" style="position:absolute;inset:0;opacity:0">
         <sc-for list="{{ markers }}" as="mk" hint-placeholder-count="5">
           <button type="button" onClick="{{ mk.click }}" aria-label="{{ mk.aria }}" aria-pressed="{{ mk.on }}" style="position:absolute;left:{{ mk.x }};top:{{ mk.y }};width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid #0D0F0E;background:{{ mk.bg }};color:{{ mk.c }};font-family:'Archivo',sans-serif;font-weight:700;font-size:14px;cursor:pointer;display:grid;place-items:center;padding:0;box-shadow:0 0 0 1px {{ mk.ring }}">{{ mk.n }}</button>
@@ -104,7 +130,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
           <sc-for list="{{ w.tabs }}" as="t" hint-placeholder-count="3">
             <button type="button" role="tab" aria-selected="{{ t.sel }}" onClick="{{ t.click }}" style="all:unset;cursor:pointer;padding:4px 8px;border-radius:4px;white-space:nowrap;color:{{ t.c }};background:{{ t.bg }}" style-hover="color:#F2F3F2">{{ t.label }}</button>
           </sc-for>
-          <span style="margin-left:auto;padding-right:6px;color:#686D69;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">{{ w.foot }}</span>
+          <span style="margin-left:auto;padding-right:6px;color:#868B87;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">{{ w.foot }}</span>
         </div>
       </div>
     </sc-for>
@@ -131,7 +157,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
       <span ref="{{ h2 }}" style="position:absolute;white-space:nowrap;opacity:0">coordination</span>
       <span ref="{{ h3 }}" style="position:absolute;white-space:nowrap;opacity:0">problem.</span>
     </h1>
-    <p ref="{{ paraRef }}" style="position:absolute;left:0;top:0;margin:0;z-index:10;opacity:0;pointer-events:none;font-size:clamp(15px,1.25vw,19px);line-height:1.45;color:#A5AAA6;text-wrap:pretty"><span style="color:#F2F3F2">Your coding agents can work independently.</span> The hard part is making their work move in one direction.</p>
+    <p ref="{{ paraRef }}" style="position:absolute;left:0;top:0;margin:0;z-index:10;opacity:0;pointer-events:none;font-size:clamp(15px,1.25vw,19px);line-height:1.45;color:#A5AAA6;text-wrap:pretty"><span style="color:#F2F3F2">Cortex is an AI agent orchestrator for Windows:</span> it runs Claude Code, Codex and OpenCode as agents it owns, so a team of coding agents moves in one direction instead of three.</p>
     <p ref="{{ metaRef }}" style="position:absolute;left:0;top:0;margin:0;z-index:10;opacity:0;pointer-events:none;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.02em;color:#868B87;white-space:nowrap">Replays a run recorded in Cortex on 13 Oct 2026 · select a window to inspect it</p>
 
     <div ref="{{ stmtRef }}" style="position:absolute;left:0;top:0;opacity:0;z-index:9;pointer-events:none">
@@ -265,12 +291,12 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
             <span style="margin-left:auto;flex:none;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:0.06em;text-transform:uppercase;color:#9FC7AF;white-space:nowrap">read · 7</span>
           </div>
           <div style="flex:none;display:flex;flex-wrap:wrap;gap:4px 14px;padding:9px 12px;border-bottom:1px solid #2A2E2B;background:#151816;font-family:'JetBrains Mono',monospace;font-size:10.5px;line-height:1.4;color:#868B87">
-            <span style="color:#686D69">list_projects</span>
-            <span style="color:#686D69">list_runtimes</span>
+            <span style="color:#868B87">list_projects</span>
+            <span style="color:#868B87">list_runtimes</span>
             <span style="color:#C9CCC9">list_agents</span>
-            <span style="color:#686D69">get_agent_status</span>
+            <span style="color:#868B87">get_agent_status</span>
             <span style="color:#C9CCC9">poll_agent_events</span>
-            <span style="color:#686D69">list_tasks</span>
+            <span style="color:#868B87">list_tasks</span>
             <span style="color:#C9CCC9">get_task_status</span>
           </div>
           <div style="background:#0D0F0E;padding:14px 16px 22px;font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:1.6;color:#E6E8E6;display:flex;flex-direction:column;gap:10px">
@@ -328,7 +354,7 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
             <span style="color:#C9CCC9">start_agent</span>
             <span style="color:#C9CCC9">stop_agent</span>
             <span style="color:#C9CCC9">interrupt_agent</span>
-            <span style="color:#686D69">cancel_task</span>
+            <span style="color:#868B87">cancel_task</span>
           </div>
           <div style="background:#0D0F0E;padding:14px 16px 22px;font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:1.6;color:#E6E8E6;display:flex;flex-direction:column;gap:10px">
             <div style="white-space:pre-wrap;overflow-wrap:anywhere"><span style="color:#5E9E7A">&gt; </span><span style="color:#C9CCC9">Stop retry-debug and restart test-plan.</span></div>
@@ -423,11 +449,17 @@ a{color:#F2F3F2;text-decoration:none}a:hover{color:#9FC7AF}
     <a href="#top" aria-label="Cortex, back to top" style="display:flex;align-items:center;gap:10px;color:#F2F3F2"><img src="/assets/logo.png" alt="" style="width:18px;height:18px;display:block"><span style="font-size:12px;font-weight:600;letter-spacing:0.18em">CORTEX</span></a>
     <span>A control plane for coding agents. Windows, v0.2.0, early development.</span>
     <a href="/politica-de-privacidade" style="text-decoration:underline;text-underline-offset:3px">Privacy policy</a>
-    <span style="flex:1 1 420px;max-width:620px;margin-left:auto">Claude Code, Codex and OpenCode are products of their respective owners. Cortex is independent and is not affiliated with or endorsed by them.</span>
+    <a href="/ai-agent-orchestrator" style="text-decoration:underline;text-underline-offset:3px">AI agent orchestrator</a>
+    <a href="/claude-code-agent-teams" style="text-decoration:underline;text-underline-offset:3px">Claude Code agent teams</a>
+    <a href="/desktop-app-for-ai-agents" style="text-decoration:underline;text-underline-offset:3px">Desktop app for AI agents</a>
+    <a href="/docs/user-guide" style="text-decoration:underline;text-underline-offset:3px">User guide</a>
+    <a href="/docs/installation" style="text-decoration:underline;text-underline-offset:3px">Installation</a>
+    <span style="flex:1 1 420px;max-width:620px;margin-left:auto">Claude Code, Codex and OpenCode are products of their respective owners. Cortex is independent and is not affiliated with or endorsed by them. Cortex runs AI models you configure with your own keys. Model output can be wrong — review changes before you merge them.</span>
   </div>
 </footer>
 </div>
 </x-dc>
+<noscript><div style="position:fixed;top:0;left:0;right:0;z-index:100;padding:14px 20px;background:#151816;border-bottom:1px solid #2A2E2B;color:#F2F3F2;font:400 15px/1.5 system-ui,sans-serif">This page needs JavaScript to render. The <a href="/mobile" style="color:#9FC7AF">static version</a> and the <a href="/docs/" style="color:#9FC7AF">documentation</a> work without it.</div></noscript>
 <script type="text/x-dc" data-dc-script>
 class Component extends DCLogic {
   state = { mobile: false, choice: null, focus: -1, tabs: [0, 0, 0], reveal: 1, resolved: false, pasteStep: 0, coordStep: 0, indStep: 0, marker: -1, arrowOn: false };

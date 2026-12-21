@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Code agent teams, coordinated from one window — Cortex Orchestrator</title>
+<meta name="description" content="Run a team of Claude Code, Codex and OpenCode agents from one Windows desktop app: real per-agent state, tasks across runtimes, messages between agents and a local MCP server with 32 tools. Open source (AGPL-3.0), early development.">
+<link rel="canonical" href="https://cortex-ai.pntr.dev/claude-code-agent-teams">
+<meta name="theme-color" content="#0D0F0E">
+<meta name="color-scheme" content="dark">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Cortex Orchestrator">
+<meta property="og:title" content="Claude Code agent teams, coordinated from one window — Cortex Orchestrator">
+<meta property="og:description" content="Run a team of Claude Code, Codex and OpenCode agents from one Windows desktop app: real per-agent state, tasks across runtimes, messages between agents and a local MCP server with 32 tools. Open source (AGPL-3.0), early development.">
+<meta property="og:url" content="https://cortex-ai.pntr.dev/claude-code-agent-teams">
+<meta property="og:image" content="https://cortex-ai.pntr.dev/og.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Cortex — Windows app that runs Claude Code, Codex and OpenCode as owned processes">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Claude Code agent teams, coordinated from one window — Cortex Orchestrator">
+<meta name="twitter:image" content="https://cortex-ai.pntr.dev/og.png">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" href="/favicon.ico">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#0D0F0E;color:#F2F3F2;font-family:Inter,system-ui,-apple-system,'Segoe UI',sans-serif;line-height:1.65}
+main{max-width:760px;margin:0 auto;padding:48px 24px 80px}
+header{border-bottom:1px solid #1C201D}
+header .wrap{max-width:760px;margin:0 auto;padding:16px 24px;display:flex;align-items:center;justify-content:space-between}
+.brand{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600;letter-spacing:.16em;color:#F2F3F2;text-decoration:none}
+.brand img{display:block;width:20px;height:20px}
+nav a{font-size:14px;color:#A5AAA6;text-decoration:none}
+h1{font-size:clamp(34px,6vw,52px);line-height:1.05;letter-spacing:-.02em;margin:24px 0 20px}
+h2{font-size:21px;margin:40px 0 14px;padding-bottom:8px;border-bottom:2px solid #315C46}
+p,li{font-size:16px;color:#E4E7E4}
+.lead{font-size:18px;color:#A5AAA6}
+a{color:#9FC7AF}
+:focus-visible{outline:2px solid #5E9E7A;outline-offset:2px}
+.cta{display:inline-block;margin-top:12px;padding:10px 18px;background:#315C46;color:#F3F6F4;border-radius:6px;font-weight:600;text-decoration:none}
+footer{border-top:1px solid #1C201D;padding:32px 24px 48px;font-size:13px;line-height:1.6;color:#868B87}
+footer .wrap{max-width:760px;margin:0 auto}
+footer a{color:#868B87}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="Cortex, home"><img src="/assets/logo.png" alt="" width="20" height="20"><span>CORTEX</span></a>
+    <nav aria-label="Primary"><a href="/docs/">Documentation</a></nav>
+  </div>
+</header>
+<main>
+<h1>Claude Code agent teams, without three terminals drifting apart</h1>
+<p class="lead">Cortex is a Windows desktop app that runs Claude Code, Codex and OpenCode as managed agents it owns. Instead of one terminal per agent and no shared picture of the work, you get one window with each agent's real state, the tasks handed to them, and the evidence that a task actually finished.</p>
+<h2>What a team looks like in Cortex</h2>
+<ul>
+<li>Agents are created from the window or through the MCP <code>create_agent</code> tool, in structured or terminal mode, on any of the three runtimes.</li>
+<li>An agent can take the orchestrator role: it coordinates the others and cannot read, change or run anything in the project itself.</li>
+<li>Agents message each other through the local MCP server — <code>post_message</code>, <code>read_messages</code> and <code>ack_message</code> are three of its 32 tools.</li>
+<li>One objective becomes tasks taken by eligible READY agents, with retries, waiting reasons and cancel.</li>
+</ul>
+<h2>Local by construction</h2>
+<p>Agents run as processes on your machine, with your own CLI sign-ins. The MCP server listens on <code>127.0.0.1:47821</code>, and the app itself needs no cloud account.</p>
+<h2>What it is not</h2>
+<p>Windows only, v0.2.0, early development, and the installer is not code-signed yet. Structured agents cannot answer approval prompts, and several sidebar screens are read-only or not functional yet — the <a href="/docs/">documentation</a> says exactly what works today. See also the <a href="/ai-agent-orchestrator">AI agent orchestrator</a> overview and the <a href="/desktop-app-for-ai-agents">desktop app</a> page.</p>
+<p><a class="cta" href="/#beta">Join the beta — 15 spots</a></p>
+</main>
+<footer>
+  <div class="wrap">
+    <p>A control plane for coding agents. Windows, v0.2.0, early development.</p>
+    <p><a href="/ai-agent-orchestrator">AI agent orchestrator</a> · <a href="/claude-code-agent-teams">Claude Code agent teams</a> · <a href="/desktop-app-for-ai-agents">Desktop app for AI agents</a> · <a href="/docs/user-guide">User guide</a> · <a href="/docs/installation">Installation</a> · <a href="/politica-de-privacidade">Privacy policy</a></p>
+    <p>Claude Code, Codex and OpenCode are products of their respective owners. Cortex is independent and is not affiliated with or endorsed by them. Cortex runs AI models you configure with your own keys. Model output can be wrong — review changes before you merge them.</p>
+  </div>
+</footer>
+</body>
+</html>

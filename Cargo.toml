@@ -18,6 +18,8 @@ edition = "2024"
 rust-version = "1.89"
 license = "AGPL-3.0-only"
 publish = false
+repository = "https://github.com/C-rtex-ai/Cortex"
+homepage = "https://cortex-ai.pntr.dev"
 
 [workspace.dependencies]
 cortex-domain = { path = "crates/cortex-domain" }

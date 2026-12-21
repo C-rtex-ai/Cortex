@@ -235,7 +235,8 @@ the log. Writes are refused with `core.not_ready` unless the Core is `READY`.
 
 ## 7. Build, test and run
 
-**Prerequisites** (no toolchain file pins any of them): Rust 1.89 or newer (`rust-version`) with the
+**Prerequisites** (`.nvmrc` pins Node 24 for version managers; no
+toolchain file pins Rust): Rust 1.89 or newer (`rust-version`) with the
 MSVC host toolchain on Windows; Node.js and npm for the UI (`vite build` needs `^20.19.0` or
 `>=22.12.0`; the locked test dependencies, `jsdom` among them, need `^22.22.2`, `^24.15.0` or
 `>=26`, so use one of those for `npm test`); the WebView2 runtime to run the app; and, optionally,

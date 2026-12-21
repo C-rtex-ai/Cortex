@@ -18,9 +18,9 @@ const FILE_NAME_RE = /^[A-Za-z0-9._-]+\.exe$/;
 const MIB = 1024 * 1024;
 const COPIED_MS = 2000;
 // Same origin as this page: the documentation site is served under /docs/.
-const INSTALL_DOCS = "/docs/installation.html#install-with-the-windows-installer";
+const INSTALL_DOCS = "/docs/installation#install-with-the-windows-installer";
 // Same origin as this page: the privacy policy page is served from the landing root.
-const PRIVACY_POLICY = "/politica-de-privacidade.html";
+const PRIVACY_POLICY = "/politica-de-privacidade";
 const REQUIREMENTS = "Tested on Windows 11. Windows 10 version 1809 or later, 64-bit, is the stated minimum but untested.";
 const BYTES = new Intl.NumberFormat("en-US");
 
