@@ -140,3 +140,5 @@ proprietary versions are not permitted. A separate commercial license is
 available from the author for uses that cannot comply with the AGPL.
 
 Copyright (C) 2026 Artur João Darós.
+
+[![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to)
