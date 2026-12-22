@@ -47,15 +47,15 @@ for (const page of pages) {
     ["og:image:width", /<meta property="og:image:width" content="1200" \/>/],
     ["og:image:height", /<meta property="og:image:height" content="630" \/>/],
     ["og:image:alt", /<meta property="og:image:alt" content="[^"]+" \/>/],
-    ["favicon svg", /<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg" \/>/],
-    ["favicon ico", /<link rel="icon" href="\/favicon\.ico" sizes="any" \/>/],
+    ["favicon svg", /<link rel="icon" type="image\/svg\+xml" href="\.\/favicon\.svg" \/>/],
+    ["favicon ico", /<link rel="icon" href="\.\/favicon\.ico" sizes="any" \/>/],
     ["twitter:card", /<meta name="twitter:card" content="summary_large_image" \/>/],
     ["twitter:site", /<meta name="twitter:site" content="@CortexDevs" \/>/],
     ["twitter:title", /<meta name="twitter:title" content="[^"]+" \/>/],
     ["twitter:description", /<meta name="twitter:description" content="[^"]+" \/>/],
     ["twitter:image", /<meta name="twitter:image" content="https:\/\/cortex-ai\.pntr\.dev\/og\.png" \/>/],
     ["twitter:image:alt", /<meta name="twitter:image:alt" content="[^"]+" \/>/],
-    ["apple-touch-icon", /<link rel="apple-touch-icon" href="\/assets\/logo\.png" \/>/],
+    ["apple-touch-icon", /<link rel="apple-touch-icon" href="\.\/assets\/logo-[^"]+\.png" \/>/],
     ["search button aria-controls", /data-search-open aria-haspopup="dialog" aria-controls="cx-search"/],
   ]) {
     if (!pattern.test(html)) fail(rel(page), `missing or empty ${label}`);
