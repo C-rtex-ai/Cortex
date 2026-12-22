@@ -1,0 +1,7 @@
+# Sensitive paths: changes here should get the maintainer's review
+# even when they arrive in an otherwise routine pull request.
+/.github/workflows/ @arturjoaodaros-dev
+/.github/dependabot.yml @arturjoaodaros-dev
+/.github/CODEOWNERS @arturjoaodaros-dev
+/SECURITY.md @arturjoaodaros-dev
+/LICENSE @arturjoaodaros-dev

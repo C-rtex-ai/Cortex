@@ -1,5 +1,7 @@
 # Cortex
 
+[![Dependency audit](https://github.com/C-rtex-ai/Cortex/actions/workflows/dependency-audit.yml/badge.svg?branch=main)](https://github.com/C-rtex-ai/Cortex/actions/workflows/dependency-audit.yml)
+
 Cortex is an [AI agent orchestrator for Windows](https://cortex-ai.pntr.dev/ai-agent-orchestrator) that runs AI coding-agent CLIs (Claude Code, Codex, OpenCode) as managed "agents" and controls them from one window. Site and beta: [cortex-ai.pntr.dev](https://cortex-ai.pntr.dev/). Version 0.2.0, distributed as an unsigned per-user Windows installer (`Cortex_0.2.0_x64-setup.exe`) or built from source.
 
 <p align="center">

@@ -78,7 +78,7 @@ export function BetaActivation({ client, onActivated }: { client: CortexClient; 
           By activating Cortex, you agree to our{" "}
           <a
             className={styles.link}
-            href="https://cortex-ai.pntr.dev/politica-de-privacidade.html"
+            href="https://cortex-ai.pntr.dev/politica-de-privacidade"
             target="_blank"
             rel="noreferrer"
           >

@@ -20,5 +20,9 @@ cpSync(built, target, { recursive: true });
 console.log(`docs copied to ${target}`);
 
 // The sitemap lists the landing and every docs page at the URL the host serves (no ".html").
-const urls = [`${site}/`, `${site}/politica-de-privacidade`, `${site}/claude-code-agent-teams`, `${site}/ai-agent-orchestrator`, `${site}/desktop-app-for-ai-agents`, ...readdirSync(built).filter((f) => f.endsWith(".html")).sort().map((f) => `${site}/docs/${f === "index.html" ? "" : f.slice(0, -5)}`)];
+// mobile.html is deliberately absent: it canonicalizes to the home page.
+const landingPages = ["politica-de-privacidade", "claude-code-agent-teams", "ai-agent-orchestrator", "desktop-app-for-ai-agents"];
+const publicPages = readdirSync(new URL("../public/", import.meta.url)).filter((f) => f.endsWith(".html") && f !== "mobile.html").map((f) => f.slice(0, -5)).sort();
+if (JSON.stringify(publicPages) !== JSON.stringify([...landingPages].sort())) throw new Error(`sitemap landing pages out of sync with public/: ${publicPages.join(", ")}`);
+const urls = [`${site}/`, ...landingPages.map((p) => `${site}/${p}`), ...readdirSync(built).filter((f) => f.endsWith(".html")).sort().map((f) => `${site}/docs/${f === "index.html" ? "" : f.slice(0, -5)}`)];
 writeFileSync(new URL("../dist/sitemap.xml", import.meta.url), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `  <url><loc>${u}</loc></url>`).join("\n")}\n</urlset>\n`);

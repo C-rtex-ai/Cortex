@@ -17,7 +17,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost https://eooxtbkemotkrgvalman.supabase.co"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost https://eooxtbkemotkrgvalman.supabase.co; object-src 'none'; base-uri 'self'; form-action 'self'"
     }
   },
   "bundle": {

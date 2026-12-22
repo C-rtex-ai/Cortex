@@ -1,10 +1,13 @@
-# Cortex
+# Cortex Orchestrator
 
-> Cortex is a Windows desktop app that runs AI coding-agent CLIs (Claude Code, Codex, OpenCode) as processes it owns, shows each agent's real state and runs tasks across them. Windows only, in early development.
+> Cortex Orchestrator is a Windows desktop app that runs AI coding-agent CLIs (Claude Code, Codex, OpenCode) as processes it owns, shows each agent's real state and runs tasks across them. Windows only, in early development.
 
 ## Product
 
 - [Cortex home](https://cortex-ai.pntr.dev/): what Cortex does, the runtimes it supports, and what works today, what has known limits and what is planned.
+- [Claude Code agent teams](https://cortex-ai.pntr.dev/claude-code-agent-teams): running a team of Claude Code, Codex and OpenCode agents from one Windows app, with real per-agent state and messages between agents.
+- [AI agent orchestrator](https://cortex-ai.pntr.dev/ai-agent-orchestrator): what the orchestrator owns — agent processes, evidence-checked tasks and a local MCP server with 32 tools.
+- [Desktop app for AI agents](https://cortex-ai.pntr.dev/desktop-app-for-ai-agents): the Windows window for running Claude Code, Codex and OpenCode side by side.
 - [Source code](https://github.com/C-rtex-ai/Cortex): the public repository, AGPL-3.0-only.
 - [Privacy policy](https://cortex-ai.pntr.dev/politica-de-privacidade): what the beta signup and the app collect, in Portuguese.
 

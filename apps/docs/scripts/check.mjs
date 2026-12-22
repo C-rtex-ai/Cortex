@@ -1,5 +1,5 @@
 // Validates apps/docs/dist: every local href/src resolves to a file, every #anchor exists on its target page,
-// no link still points at a .md file, nothing loads from outside, every page carries its title, description, canonical and Open Graph tags, and every search entry points at a real page and anchor.
+// no link still points at a .md file, nothing loads from outside, every page carries its title, description, canonical, Open Graph and Twitter card tags, and every search entry points at a real page and anchor.
 // Exits non-zero with the list of problems.
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
@@ -34,10 +34,29 @@ for (const page of pages) {
     ["title", /<title>[^<]+<\/title>/],
     ["meta description", /<meta name="description" content="[^"]+" \/>/],
     ["canonical", /<link rel="canonical" href="https:\/\/cortex-ai\.pntr\.dev\/docs\/[^"]*" \/>/],
+    ["color-scheme", /<meta name="color-scheme" content="dark" \/>/],
+    ["theme-color", /<meta name="theme-color" content="#0D0F0E" \/>/],
+    ["og:type", /<meta property="og:type" content="website" \/>/],
+    ["og:locale", /<meta property="og:locale" content="en_US" \/>/],
+    ["og:site_name", /<meta property="og:site_name" content="Cortex Orchestrator docs" \/>/],
     ["og:title", /<meta property="og:title" content="[^"]+" \/>/],
     ["og:description", /<meta property="og:description" content="[^"]+" \/>/],
     ["og:url", /<meta property="og:url" content="https:\/\/cortex-ai\.pntr\.dev\/docs\/[^"]*" \/>/],
     ["og:image", /<meta property="og:image" content="https:\/\/cortex-ai\.pntr\.dev\/og\.png" \/>/],
+    ["og:image:type", /<meta property="og:image:type" content="image\/png" \/>/],
+    ["og:image:width", /<meta property="og:image:width" content="1200" \/>/],
+    ["og:image:height", /<meta property="og:image:height" content="630" \/>/],
+    ["og:image:alt", /<meta property="og:image:alt" content="[^"]+" \/>/],
+    ["favicon svg", /<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg" \/>/],
+    ["favicon ico", /<link rel="icon" href="\/favicon\.ico" sizes="any" \/>/],
+    ["twitter:card", /<meta name="twitter:card" content="summary_large_image" \/>/],
+    ["twitter:site", /<meta name="twitter:site" content="@CortexDevs" \/>/],
+    ["twitter:title", /<meta name="twitter:title" content="[^"]+" \/>/],
+    ["twitter:description", /<meta name="twitter:description" content="[^"]+" \/>/],
+    ["twitter:image", /<meta name="twitter:image" content="https:\/\/cortex-ai\.pntr\.dev\/og\.png" \/>/],
+    ["twitter:image:alt", /<meta name="twitter:image:alt" content="[^"]+" \/>/],
+    ["apple-touch-icon", /<link rel="apple-touch-icon" href="\/assets\/logo\.png" \/>/],
+    ["search button aria-controls", /data-search-open aria-haspopup="dialog" aria-controls="cx-search"/],
   ]) {
     if (!pattern.test(html)) fail(rel(page), `missing or empty ${label}`);
   }
@@ -46,9 +65,12 @@ for (const page of pages) {
     ids.add(id);
   }
   idsByPage.set(page, ids);
+  for (const [, tag, attrs] of html.matchAll(/<(pre|div)\b([^>]*\btabindex="0"[^>]*)>/gi)) {
+    if (!/\saria-label="[^"]+"/.test(attrs)) fail(rel(page), `scrollable <${tag}> without aria-label`);
+  }
 }
 if (!pages.some((p) => rel(p) === "index.html")) fail("dist", "index.html is missing");
-for (const required of ["search-index.json", "favicon.ico", "favicon.svg"]) {
+for (const required of ["search-index.json", "favicon.ico", "favicon.svg", "assets/logo.png"]) {
   if (!existsSync(path.join(dist, required))) fail("dist", `${required} is missing`);
 }
 

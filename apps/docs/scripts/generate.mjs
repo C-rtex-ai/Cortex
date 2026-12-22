@@ -11,6 +11,7 @@ const repo = path.resolve(here, "../../..");
 const outDir = path.resolve(here, "../generated");
 const iconSource = path.join(repo, "apps/desktop/src-tauri/icons/icon.ico");
 const svgIconSource = path.join(repo, "apps/landing/public/favicon.svg");
+const touchIconSource = path.join(repo, "apps/landing/public/assets/logo.png");
 const warned = new Set();
 const warn = (message) => {
   if (!warned.has(message)) {
@@ -136,7 +137,8 @@ function renderMarkdown(page, ctx) {
       },
       code({ text, lang }) {
         const label = (lang ?? "").trim().split(/\s+/)[0] || "text";
-        return `<div class="code"><div class="code-head"><span class="code-lang">${esc(label)}</span></div><pre tabindex="0"><code>${esc(text)}</code></pre></div>\n`;
+        const name = label === "text" ? "Code block" : `${label} code block`;
+        return `<div class="code"><div class="code-head"><span class="code-lang">${esc(label)}</span></div><pre tabindex="0" role="region" aria-label="${esc(name)}"><code>${esc(text)}</code></pre></div>\n`;
       },
       link,
       image({ href, text }) {
@@ -145,7 +147,8 @@ function renderMarkdown(page, ctx) {
       },
       // Default table markup, wrapped so wide tables scroll inside their own box.
       table(t) {
-        return `<div class="table-wrap" tabindex="0">${Renderer.prototype.table.call(this, t)}</div>\n`;
+        const name = t.header.map((c) => squash(plain(c.tokens))).join(", ");
+        return `<div class="table-wrap" tabindex="0" role="region" aria-label="Table: ${esc(name)}">${Renderer.prototype.table.call(this, t)}</div>\n`;
       },
       // GitHub alerts become labelled callouts; other quotes stay quotes.
       blockquote({ tokens: inner }) {
@@ -259,6 +262,7 @@ function pageHtml(page, pages, version) {
     <meta name="description" content="${esc(description)}" />
     <link rel="canonical" href="${pageUrl(page)}" />
     <meta property="og:type" content="website" />
+    <meta property="og:locale" content="en_US" />
     <meta property="og:site_name" content="Cortex Orchestrator docs" />
     <meta property="og:title" content="${esc(`${page.label} | Cortex Orchestrator docs`)}" />
     <meta property="og:description" content="${esc(description)}" />
@@ -269,8 +273,14 @@ function pageHtml(page, pages, version) {
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="Cortex — Windows app that runs Claude Code, Codex and OpenCode as owned processes" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@CortexDevs" />
+    <meta name="twitter:title" content="${esc(`${page.label} | Cortex Orchestrator docs`)}" />
+    <meta name="twitter:description" content="${esc(description)}" />
+    <meta name="twitter:image" content="${site}/og.png" />
+    <meta name="twitter:image:alt" content="Cortex — Windows app that runs Claude Code, Codex and OpenCode as owned processes" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" href="/assets/logo.png" />
     <script>document.documentElement.classList.add("js");</script>
     <script type="module" src="/src/main.js"></script>
   </head>
@@ -284,7 +294,7 @@ function pageHtml(page, pages, version) {
           <span class="wordmark">CORTEX</span>
         </a>
         <span class="docs-label">Docs</span>
-        <button class="search-btn" type="button" data-search-open aria-haspopup="dialog" aria-keyshortcuts="Control+K /">
+        <button class="search-btn" type="button" data-search-open aria-haspopup="dialog" aria-controls="cx-search" aria-keyshortcuts="Control+K Meta+K /">
           <span>Search</span><kbd>Ctrl K</kbd>
         </button>
       </div>
@@ -340,6 +350,8 @@ function main() {
   writeFileSync(path.join(outDir, "public", "search-index.json"), JSON.stringify(index));
   copyFileSync(iconSource, path.join(outDir, "public", "favicon.ico"));
   copyFileSync(svgIconSource, path.join(outDir, "public", "favicon.svg"));
+  mkdirSync(path.join(outDir, "public", "assets"), { recursive: true });
+  copyFileSync(touchIconSource, path.join(outDir, "public", "assets", "logo.png"));
   mkdirSync(path.join(outDir, "public", "img"), { recursive: true });
   for (const [name, file] of ctx.images) copyFileSync(file, path.join(outDir, "public", "img", name));
   console.log(`generated ${present.length} pages and ${index.length} search entries (Cortex ${version})`);
