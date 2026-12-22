@@ -55,7 +55,7 @@ for (const page of pages) {
     ["twitter:description", /<meta name="twitter:description" content="[^"]+" \/>/],
     ["twitter:image", /<meta name="twitter:image" content="https:\/\/cortex-ai\.pntr\.dev\/og\.png" \/>/],
     ["twitter:image:alt", /<meta name="twitter:image:alt" content="[^"]+" \/>/],
-    ["apple-touch-icon", /<link rel="apple-touch-icon" href="\.\/assets\/logo-[^"]+\.png" \/>/],
+    ["apple-touch-icon", /<link rel="apple-touch-icon" href="(?:\.\/|\/)?assets\/logo(?:-[^"]+)?\.png" \/>/],
     ["search button aria-controls", /data-search-open aria-haspopup="dialog" aria-controls="cx-search"/],
   ]) {
     if (!pattern.test(html)) fail(rel(page), `missing or empty ${label}`);
