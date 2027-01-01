@@ -28,9 +28,9 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -43,7 +43,7 @@ jobs:
           rustc --version
           cargo --version
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -102,7 +102,7 @@ jobs:
           "artifact=$($setup.BaseName)-run$env:GITHUB_RUN_NUMBER" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
           "### $($setup.Name)`n`n- Size: $($setup.Length) bytes`n- SHA-256: ``$hash```n- Signature: $signature" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.facts.outputs.artifact }}
           path: |
